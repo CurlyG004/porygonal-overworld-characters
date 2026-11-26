@@ -198,6 +198,23 @@ end
 -- Load renderer manager
 ----------------------------------------------------------------
 
+-- Publish before any optional historical integration is even loaded.
+mod.exports.characters = CharacterRuntime.createCharactersAPI(Registry)
+mod.log:info("Porygonal character CPU core ready (characters API v1)")
+
+-- Installation options already have a native settings UI and persistence.
+-- OFF is intentional: a core consumer must not inherit historical wrappers.
+mod.options:define({{
+    key = "historical_integrations", type = "toggle",
+    label = "Historical renderer integrations", default = false
+}})
+if mod.options:get("historical_integrations") ~= true then
+    mod.log:info("Porygonal historical integrations explicitly inactive")
+    return
+end
+
+local integrationOk, integrationError = pcall(function()
+
 local RendererManager =
     loadLocalModule(
         "renderers/renderer_manager.lua"
@@ -257,7 +274,7 @@ if ok then
 
 
     mod.log:info(
-        "Porygonal_Overworld_Characters loaded"
+        "Porygonal historical integration initialized; pipeline activation remains renderer-owned"
     )
 
 else
@@ -266,5 +283,11 @@ else
         "No compatible 3D renderer was initialized"
     )
 
+end
+
+end)
+if not integrationOk then
+    mod.log:warn("Porygonal historical integration failed; CPU core remains available: %s",
+        tostring(integrationError))
 end
 

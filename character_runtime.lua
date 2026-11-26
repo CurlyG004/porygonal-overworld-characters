@@ -522,7 +522,8 @@ assert(
             )
 
         if not vertexCount
-            or not indexCount then
+            or not indexCount or vertexCount == 0 or indexCount == 0
+            or indexCount % 3 ~= 0 then
 
             return nil,
                    "truncated mesh header"
@@ -611,7 +612,7 @@ assert(
                     cursor
                 )
 
-            if not index then
+            if not index or index < 1 or index > vertexCount then
 
                 return nil,
                        "truncated index data"
@@ -763,6 +764,27 @@ assert(
     ----------------------------------------------------------------
 
     local assetCache = {}
+    local textureCache = {}
+    local ownedImages = {}
+    local retired = false
+
+    local function ownImage(data)
+        ownedImages[data] = true
+        return data
+    end
+
+    local function retire()
+        if retired then return end
+        retired = true
+        for data in pairs(ownedImages) do
+            -- Remove before release so even a failing release cannot run twice.
+            ownedImages[data] = nil
+            pcall(data.release, data)
+        end
+        assetCache = {}
+        textureCache = {}
+        packageState.bytes, packageState.index = nil, nil
+    end
 
     local EcosystemRegistry = loadLocalModule("ecosystem_registry.lua")
     assert(EcosystemRegistry, "Could not load Ecosystem visual registry")
@@ -866,6 +888,9 @@ assert(
 
     local function loadTextureData(path)
 
+        if retired then return nil end
+        if textureCache[path] then return textureCache[path] end
+
         local bytes =
             mod:read(path)
 
@@ -890,6 +915,8 @@ assert(
                 fileData
             )
 
+        if fileData.release then fileData:release() end
+
 
         if not okImageData then
 
@@ -903,6 +930,7 @@ assert(
         end
 
 
+        textureCache[path] = ownImage(imageData)
         return imageData
     end
 
@@ -930,13 +958,13 @@ assert(
             if c then
 
                 parts[#parts + 1] =
-                    tostring(c[1])
+                    string.format("%.17g", c[1])
 
                 parts[#parts + 1] =
-                    tostring(c[2])
+                    string.format("%.17g", c[2])
 
                 parts[#parts + 1] =
-                    tostring(c[3])
+                    string.format("%.17g", c[3])
 
             else
 
@@ -1026,10 +1054,10 @@ end
 
 
         local output =
-            love.image.newImageData(
+            ownImage(love.image.newImageData(
                 width,
                 height
-            )
+            ))
 
 
         for y = 0, height - 1 do
@@ -1145,6 +1173,8 @@ end
     ----------------------------------------------------------------
 
     local function loadAsset(definition)
+
+        if retired then return nil end
 
         if not definition
             or not definition.mesh then
@@ -1283,6 +1313,8 @@ end
         sprite,
         colors
     )
+
+        if retired then return nil end
 
         if asset.paletteMode
             ~= "gen1" then
@@ -1460,8 +1492,168 @@ end
         return EcosystemRegistry.lookupCaptureAim(), resolved[1]
     end
 
+    ----------------------------------------------------------------
+    -- Public CPU contract. The facade owns no renderer state and observes
+    -- pose once; all subsequent decisions use that single observation.
+    ----------------------------------------------------------------
+    local charactersAPI
+    local function createCharactersAPI(Registry)
+        if charactersAPI then return charactersAPI end
+        local geometryKeys, textureKeys = {}, {}
+        local nextGeometry, nextTexture = 0, 0
+        local yaw = {down = 0, right = math.pi / 2,
+                     up = math.pi, left = -math.pi / 2}
+
+        local function result(status, reason)
+            return {status = status, reason = reason}
+        end
+
+        local function validColors(colors)
+            if not denseArray(colors) or #colors ~= 4 then return false end
+            for _, color in ipairs(colors) do
+                if not denseArray(color) or #color ~= 3 then return false end
+                for _, value in ipairs(color) do
+                    if not finite(value) or value < 0 or value > 255 then return false end
+                end
+            end
+            return true
+        end
+
+        local function resolve(actor, context)
+            if type(actor) ~= "table" or type(context) ~= "table"
+                or type(context.state) ~= "table" or not finite(context.time)
+                or (context.sourceMap ~= nil and type(context.sourceMap) ~= "table") then
+                return result("error", "invalid_input")
+            end
+            local state = context.state
+            local isPlayer = actor == state.player
+            -- Gameplay visibility only; camera/OAM culling belongs to consumers.
+            if actor.visible == false or actor.destroyed
+                or (isPlayer and (state.playerHidden or state.flyAnim or state.flyArrive)) then
+                return result("hidden", "native_visibility")
+            end
+            if type(actor.pose) ~= "function" then return result("error", "invalid_actor") end
+            local sprite, px, posedY, facing, phase, flip = actor:pose()
+            if sprite == nil then return result("hidden", "native_pose_hidden") end
+            if type(sprite) ~= "table" or type(sprite.def) ~= "table"
+                or not finite(px) or not finite(posedY) or not finite(actor.py)
+                or type(facing) ~= "string" or not finite(phase)
+                or type(flip) ~= "boolean" then
+                return result("error", "invalid_pose")
+            end
+            if not yaw[facing] then return result("unsupported", "non_cardinal") end
+            local id, frame, mirror = getSpritePose(sprite, facing, phase, flip)
+            if isPlayer and (actor.surfing or actor.onBike or actor.fishing or actor.spinning
+                or actor.holeSink or sprite ~= actor.sprite
+                or (type(actor.hasAppearanceOverride) == "function" and actor:hasAppearanceOverride())) then
+                return result("unsupported", "special_appearance")
+            end
+            if not Registry.characters[id] then return result("missing_model", "unassigned_identity") end
+            if not isPlayer then return result("unsupported", "actor_scope") end
+            if id ~= "SPRITE_RED" or Registry.characters[id].base ~= "red" then
+                return result("unsupported", "player_identity")
+            end
+            if sprite.def.trueColor then return result("unsupported", "true_color") end
+            if sprite.def.walker ~= true or sprite.def.frames ~= 6
+                or (phase ~= 0 and phase ~= 1) then
+                return result("missing_pose", "on_foot_pose")
+            end
+            local replacement = Registry.lookup(id, frame, mirror, facing, {isPlayer = true})
+            if not replacement then return result("missing_pose", "registry_pose") end
+            if replacement.type or not replacement.asset then
+                return result("unsupported", "artistic_path")
+            end
+
+            local function nativeColors()
+                if PaletteFX.customRamp then
+                    return PaletteFX.effectiveColors(context.mapColors)
+                elseif PaletteFX.usesGbcPack() then
+                    -- Native Gen1 OBJ overrides apply in ADVANCED only.
+                    return resolveCharacterColors(sprite, sprite.gen1ObjColors or actor.objPaletteOverride)
+                elseif PaletteFX.usesSpriteObp() then
+                    return PaletteFX.ogObjWorld()
+                else
+                    return PaletteFX.effectiveColors(context.mapColors)
+                end
+            end
+            local paletteOK, colors = pcall(nativeColors)
+            if not paletteOK or not validColors(colors) then
+                return result("resource_unavailable", "native_palette")
+            end
+            local assetOK, asset = pcall(loadAsset, replacement.asset)
+            if not assetOK or not asset then return result("resource_unavailable", "asset") end
+            local textureOK, imageData = pcall(textureDataFor, asset, sprite, colors)
+            if not textureOK or not imageData then return result("resource_unavailable", "texture") end
+            local vertices = mirror and asset.mirroredVertices or asset.vertices
+            local indices = mirror and asset.mirroredIndices or asset.indices
+            if not geometryKeys[vertices] then
+                nextGeometry = nextGeometry + 1
+                geometryKeys[vertices] = "g" .. nextGeometry
+            end
+            if not textureKeys[imageData] then
+                nextTexture = nextTexture + 1
+                textureKeys[imageData] = "t" .. nextTexture
+            end
+
+            local sx, sy, sz = 1, 1, 1
+            local cfg = Registry.idle_animation or {}
+            -- stepLanded retains the final translated frame after moving clears.
+            -- No position history: repeat resolutions cannot advance animation.
+            if cfg.enabled ~= false and replacement.idle_animation ~= false
+                and not actor.moving and not actor.stepLanded then
+                local key = tostring(actor.id or (actor.def and actor.def.name) or actor)
+                local number = tonumber(key:match("(%d+)%D*$"))
+                local unit
+                if number then unit = (number * 0.61803398875) % 1
+                else
+                    local hash = 17
+                    for i = 1, #key do hash = (hash * 131 + key:byte(i)) % 104729 end
+                    unit = hash / 104729
+                end
+                local b = (math.sin((context.time + 1 + unit)
+                    * (cfg.speed or 1.15) * 2 * math.pi) + 1) * 0.5
+                sy = 1 + b * (cfg.scale_y or 0.012)
+                sx = 1 - b * (cfg.scale_xz or 0.003)
+                sz = sx
+            end
+            -- Authored Red geometry is already at scale 1 with its own pivot.
+            local c, s = math.cos(yaw[facing]), math.sin(yaw[facing])
+            return {
+                status = "resolved",
+                nativeOrigin = {x = px, z = actor.py, lift = actor.py - posedY},
+                anchorOffset = {x = 8, y = 0, z = 8},
+                elements = {{
+                    geometry = {key = geometryKeys[vertices], vertices = vertices, indices = indices},
+                    texture = {key = textureKeys[imageData], imageData = imageData},
+                    localTransform = {c*sx, 0, s*sz, 0, 0, sy, 0, 0,
+                                      -s*sx, 0, c*sz, 0, 0, 0, 0, 1}
+                }}
+            }
+        end
+
+        charactersAPI = {apiVersion = 1, resolveCharacter = function(actor, context)
+            if retired then return result("error", "core_retired") end
+            local ok, value = pcall(resolve, actor, context)
+            if not ok then return result("error", "resolution_failed") end
+            return value
+        end}
+        mod.events:once("mods.loaded", function(event)
+            local owner = event.loader:resourceOwner(mod.id)
+            local token = {}
+            function token:release()
+                retire()
+                geometryKeys, textureKeys = {}, {}
+                owner:forget(self)
+            end
+            local ok = owner:add(token)
+            if not ok then token:release() end
+        end)
+        return charactersAPI
+    end
+
     return {
 
+        createCharactersAPI = createCharactersAPI,
         captureAimReplacementFor = captureAimReplacementFor,
         tcgReplacementFor = tcgReplacementFor,
         ecosystemReplacementFor = ecosystemReplacementFor,
