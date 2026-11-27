@@ -1,4 +1,4 @@
-# Characters CPU API v1 — OWC-T042
+# Characters CPU API v1 — OWC-T043
 
 ## Availability and acquisition
 
@@ -63,11 +63,15 @@ observes it exactly once when it reaches pose resolution; invalid input,
 retired facades and already hidden actors do not invoke it. It never asks a
 consumer to repeat pose data or provide artistic identifiers.
 
-For a visible ordinary player the observed tuple is
+For a visible ordinary Player or NPC the observed tuple is
 `sprite, posePx, posedY, facing, phase, flip`; `actor.py` is the physical north/
 south coordinate. Coordinates and time must be finite; facing must be a string,
-phase numeric and flip boolean. Ordinary Red needs the native six-frame walker
-`SPRITE_RED` and phase 0 or 1. No approximate filename matching is used.
+phase numeric and flip boolean. Native one-frame, three-frame directional,
+and six-frame sheets are accepted; a walker needs six frames and phase must
+be 0 or 1. The exact observed `sprite.def.id` selects the existing versioned
+registry, including native NPC appearance switches to another registered
+vanilla sprite. The original object definition is not used as an artistic
+fallback. No approximate filename matching is used.
 
 Missing/invalid required input yields `error`; a missing or unusable required
 palette yields `resource_unavailable`. Internal failures are caught and return
@@ -138,9 +142,14 @@ units, initial numerical scale 1:1. Yaw is down 0, right +pi/2, up pi, left
 -pi/2, with `x'=cos(theta)*x+sin(theta)*z` and
 `z'=-sin(theta)*x+cos(theta)*z`.
 
-OWC composes `RotationY * authored scale * breathing scale`. Red's authored
-scale is 1 and its pivot is preserved; no bounding-box normalization. The
+OWC composes `RotationY * authored scale * breathing scale`. Ordinary models'
+authored scale is 1 and their pivots are preserved; no bounding-box normalization. The
 consumer must not reapply yaw, scale, breathing, mirror or calibration.
+The current ordinary registry has no extra per-model scale/translation
+calibrations. Static definitions fix facing to down and disable mirror.
+The Cooltrainer seated `spe1` yaw belongs to an authored tileset figure,
+and Seel/Bird mount offsets belong to player composites; neither applies to
+ordinary NPCs. No PotatoVoxel compensation or billboard anchor is imported.
 
 ```lua
 local origin, anchor = result.nativeOrigin, result.anchorOffset
@@ -162,11 +171,22 @@ height correction or ground sampling is performed by OWC.
 
 ## Native appearance policy
 
-The true Red idle/walk meshes are decoded from the existing V4 package, using
+The true registered idle/walk meshes are decoded from the existing V4 package, using
 `getSpritePose`, `Registry.lookup`, `loadAsset` and `textureDataFor`.
 Native STAND frames are down 0/up 1/side 2; WALK down 3/up 4/side 5.
 Mirror is `(facing==right) XOR (walker AND phase==1 AND flip)`. Native phase and
-flip control gait; no new walk clock or animation engine exists.
+flip control gait; no new walk clock or animation engine exists. Registry
+output controls final facing and mirror, including static idle-only models.
+A native non-walker requests idle, even when its body is moving; no walk is
+invented. A walk request whose registered asset is absent returns
+`resource_unavailable` / `asset`, never another character or an idle substitute.
+
+Player and NPC phases both sample the middle of a native 16-tick cycle.
+Player also preserves the landing frame and wall-bump gait. NPC phase is zero
+as soon as `moving` clears; its resting flip is `stepFlip`, and moving flip
+comes from `animClock`. OWC consumes this observed tuple without deriving a
+second gait clock. NPC `pose()` already subtracts `visualElevation * 16` from
+physical Y; the same signed lift formula therefore includes elevation once.
 
 Palette resolution uses native PaletteFX, the existing version resolvers and
 `TileRenderer.recolorSample`, without a renderer dependency:
@@ -178,6 +198,15 @@ Palette resolution uses native PaletteFX, the existing version resolvers and
 | `ogred`, Yellow (OG YELLOW) | Raw native map CGB palette → `effectiveColors`. |
 | `gbc` (SGB), `gbc_inv`, `og`, `og_inv`, `classic` | Raw native map palette → `effectiveColors`. |
 | Native `customRamp` present | Raw native map palette → `effectiveColors`, honoring its native picker/display policy. |
+
+This policy is shared by Player and NPC. In ADVANCED, each observed NPC sprite
+supplies its own `paletteSource`/`source` and `seed` to native `spriteObp`,
+including per-instance random palette assignments. The native
+`NPC:setObjPaletteOverride` propagates individual colors to its sprite and
+cached appearances; sprite override takes precedence over actor override.
+Map modes still require the raw palette of the actor's source map. Consumers
+collecting neighbor-map actors should supply that map's `mapColors` and
+`sourceMap`; there is no new context field or map lookup in OWC.
 
 The authored four-shade OWC texture is recolored directly, preserving the
 historical model texture interpretation; no second sprite-sheet OBP shade
@@ -197,9 +226,11 @@ hash from 17, `(hash*131+byte)%104729`, gives `unit=hash/104729`.
 `sy=1+b*scale_y`, `sx=sz=1-b*scale_xz`.
 
 Global and per-replacement artistic idle disables are honored. Breathing is
-suspended while `moving` or `stepLanded` is true. Native moving covers departure
-and intermediate translation; `stepLanded` covers the arrival frame after
-moving clears. Compared with historical position-delta observation, this
+suspended during actual native movement: Player `moving` or `stepLanded`, NPC
+`moving` except `marching` (a native walk-in-place action). NPC has no
+`stepLanded`; it resumes breathing on its native landing frame, when moving
+clears and its phase returns to idle. Native moving covers departure and
+intermediate translation. Compared with historical position-delta observation, this
 also suppresses breathing before the first translated sample. Wall-bump gait
 without displacement does not suppress idle. This deliberate native signal
 policy needs no history and gives the same transform for the same observed
@@ -215,9 +246,9 @@ status returns `{status=...,reason=...}` with no graphical elements.
 | `resolved` | Complete CPU representation, exactly one element; no reason field. |
 | `hidden` | Native `visible==false`, destroyed actor, playerHidden/Fly masking (`native_visibility`), or nil pose sprite (`native_pose_hidden`). Checked before artistic loading. Camera culling is excluded. |
 | `missing_model` | No registry assignment for observed identity (`unassigned_identity`). |
-| `missing_pose` | Known Red identity lacks supported walker/phase (`on_foot_pose`) or lookup result (`registry_pose`). |
+| `missing_pose` | Known identity lacks a supported native sheet/phase (`native_pose`) or lookup result (`registry_pose`). |
 | `resource_unavailable` | Missing/invalid native palette (`native_palette`), asset/source texture/PAK (`asset`), or recolor texture (`texture`). |
-| `unsupported` | Recognized path outside this version: `non_cardinal`, `special_appearance`, `actor_scope`, `player_identity`, `true_color`, `artistic_path`. |
+| `unsupported` | Recognized path outside this version: `non_cardinal`, `special_appearance`, `true_color`, `artistic_path`. |
 | `error` | Invalid request (`invalid_input`), missing pose function (`invalid_actor`), invalid observed tuple (`invalid_pose`), caught resolution exception (`resolution_failed`), or retired instance (`core_retired`). |
 
 Gameplay visibility takes precedence over model availability. A hidden actor
@@ -257,12 +288,55 @@ each owner reconstructs its own caches.
 
 ## Verified scope and limits
 
-Supported: ordinary on-foot Red player, idle/walk, four cardinal directions,
-native gait mirror, procedural breathing, native visibility and signed ledge
-lift. Other assigned NPC identities, diagonals, overridden appearances, bike,
-Surf, fishing, spinning, hole-sink and composite paths are unsupported (or
-hidden when native visibility masks them). No GPU resource, terrain sampling,
-camera, gameplay, renderer adapter or composite is supplied.
+Supported: ordinary Player and registered vanilla NPC bodies through the same
+resolver, cardinal idle/walk according to their native sheet and available
+assets, gait mirror, breathing, native visibility and signed lift. The former
+Player-only and Red-only gates are removed. Signatures, result fields, spatial
+conventions, statuses and API version are unchanged; reason strings now describe
+the generalized scope. Consumers supply actual actors to the same function.
+
+Registry/PAK enumeration establishes:
+
+| Version group | Registered identities (including Red) | Distinct model bases | Static identities | Non-static identities with walk asset | Non-static identities without walk asset |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Red/Blue | 72 | 66 | 12 | 38 | 22 |
+| Yellow | 82 | 76 | 12 | 44 | 26 |
+
+All registered bases have idle meshes. Across both groups the ordinary path
+uses 120 distinct real PAK meshes. These totals include registry aliases;
+they are coverage of definitions/resources, not a claim that every identity
+is instantiated on a vanilla map or that every NPC has a six-frame sheet.
+
+Families covered are the registered human NPCs (trainers, rivals, staff,
+elders, guards, scientists and other townspeople), ordinary creatures
+(Monster, Bird, Fairy, Seel and Yellow additions), and static objects/figures.
+Yellow adds Pikachu, Officer Jenny, Sandshrew, Oddish, Bulbasaur, Jigglypuff,
+Clefairy, Chansey, Jessie and James, and replaces Nurse with `nurse_Y`.
+Scientist, Guard, Gameboy Kid, Old Amber and sleeping Gambler aliases share
+their existing resources. Ordinary Seel does not acquire a Surf rider, and
+ordinary Bird does not acquire a Fly rider.
+
+The 12 static identities use nine bases: `poke_ball`, `fossil`, `boulder`,
+`paper`, `pokedex`, `clipboard`, `snorlax`, `old_amber`, `gambler_asleep`.
+All fix down-facing orientation and disable mirror; Snorlax and sleeping
+Gambler retain breathing, the other static bases disable it.
+
+Absent walk assets in Red/Blue are `balding_guy`, `bike_shop_clerk`, `captain`,
+`clerk`, `daisy`, `fishing_guru`, `gameboy_kid`, `gramps`, `granny`, `guard`,
+`gym_guide`, `hiker`, `link_receptionist`, `little_boy`, `mom`, `nurse`,
+`safari_zone_worker`, `silph_president`, `silph_worker_m`, `warden`.
+Yellow has the same list except Nurse has a real `nurse_Y_walk`; it adds
+`bulbasaur_Y`, `chansey_Y`, `jigglypuff_Y`, `oddish_Y`, `sandshrew_Y` without
+walk. Idle-only native sheets remain supported; a forced walk request is an
+explicit asset failure. No missing assets are created or remapped.
+
+Remaining exclusions: diagonals, special/overridden player states, bike,
+Surf, fishing, spinning, hole-sink, composites, authored tileset `spe1` figures,
+true-color sheets, multipart cell sheets, explicit `frameOverride`, and mod-owned
+NPC definitions (`actor.def.owner` present, including Ecosystem/TCG paths).
+Unknown observed IDs return `missing_model`; mod-owned actors and recognized
+special paths return `unsupported`. Hidden actors always take precedence.
+No GPU resource, terrain sampling, camera, gameplay, adapter or composite is supplied.
 
 Run from this repository:
 
@@ -270,14 +344,19 @@ Run from this repository:
 python tests/run_native_character_core.py
 ```
 
-The targeted headless test uses the real Red idle/walk PAK chunks, Python zlib
+The targeted headless test enumerates both real registries and uses all 120
+available ordinary PAK chunks, Python zlib
 decompression and Pillow-decoded source PNG pixels. Production Lua performs
 its own protected-stream/index/mesh decoding; its decompress boundary is fed
-the matching real decoded bytes. Real Player.pose/walkPhase, SpriteRenderer
+the matching real decoded bytes. Real Player.pose/walkPhase, NPC.pose/walkPhase,
+NPC.update step transitions and individual palette setters, SpriteRenderer
 constants, PaletteFX, checked-in native palette packs, recolorSample, Loader,
 sandbox, event and ResourceOwner code are exercised. ImageData, Game shell,
-asset service, ROM-free dataset, input actor and manager failure are simulated.
-All seven mode IDs are checked for Red, Blue and Yellow; Yellow map colors
+asset service, ROM-free dataset, input actor bodies/sprite metadata and manager
+failure are simulated. Registry coverage also tests synthetic walk requests
+for every non-static definition, diagnosing absent resources rather than
+claiming these bodies all walk in vanilla. All seven mode IDs are checked for
+Player and NPC in Red, Blue and Yellow; Yellow map colors
 are supplied native-shaped fixtures, not a ROM-imported map validation.
 This is not a live F5, GPU, in-game or cross-renderer visual validation.
 Those checks, including final consumer calibration, remain human integration work.

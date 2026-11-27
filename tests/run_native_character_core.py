@@ -27,7 +27,22 @@ def asset_hash(path):
 
 
 def fixtures():
-    # Only the two authorized on-foot meshes are decoded. Production still
+    # Enumerate the real versioned registry; no second character allowlist.
+    listing = subprocess.check_output([shutil.which('luajit') or 'luajit', '-e', '''
+local version = dofile("game_version_profile.lua")
+local tuning = dofile("character_tuning.lua")
+for _, group in ipairs({"redBlue", "yellow"}) do
+    version.configure(group)
+    local registry = assert(loadfile("character_registry.lua"))(tuning, version)
+    for id, def in pairs(registry.characters) do
+        for _, frame in ipairs({0, 3}) do
+            local r = registry.lookup(id, frame, false, "down", {isPlayer=false})
+            print(r.asset.mesh)
+        end
+    end
+end
+'''], cwd=ROOT, text=True)
+    # Production still
     # reads/validates its own PAK index, stream, checksum and vertex records.
     pak = (ROOT / 'assets/porygonal_characters.pak').read_bytes()
     assert pak[:8] == b'PGCHAR04'
@@ -36,8 +51,13 @@ def fixtures():
     entries = {entry[0]: entry[1:] for entry in
                struct.iter_unpack('<IIIII', pak[16:16 + count * 20])}
     chunks = []
-    for pose in ('idle', 'walk'):
-        name = asset_hash(f'assets/red_{pose}.lua')
+    available, absent = [], []
+    for path in sorted(set(listing.splitlines())):
+        name = asset_hash(path)
+        if name not in entries:
+            absent.append(path)
+            continue
+        available.append(f'[{lua_bytes(path.encode())}]=true')
         offset, size, raw_size, _ = entries[name]
         state = (0x51A7C3D9 ^ name ^ ((raw_size << 7) & 0xFFFFFFFF)
                  ^ (raw_size >> 3)) or 0x6D2B79F5
@@ -56,7 +76,8 @@ def fixtures():
         pixels = ','.join('{' + ','.join(str(c / 255) for c in pixel) + '}'
                           for pixel in (image.get_flattened_data() if hasattr(image, 'get_flattened_data')
                                         else image.getdata()))
-    return ('return {chunks={' + ','.join(chunks) + '},width=' + str(width)
+    print(f'Registry PAK coverage: {len(available)} meshes; absent: {", ".join(absent)}', flush=True)
+    return ('return {available={' + ','.join(available) + '},chunks={' + ','.join(chunks) + '},width=' + str(width)
             + ',height=' + str(height) + ',pixels={' + pixels + '}}')
 
 

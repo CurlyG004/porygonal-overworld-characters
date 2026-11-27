@@ -27,7 +27,7 @@ love={image={newImageData=imageData},filesystem={newFileData=function(bytes)
     return {bytes=bytes,release=function() end}
 end},data={decompress=function(kind,codec,compressed)
     check(kind=="string" and codec=="zlib","production decompression boundary")
-    return assert(fixture.chunks[compressed],"real Red protected chunk")
+    return assert(fixture.chunks[compressed],"real registry protected chunk")
 end},timer={getTime=function() error("consumer must supply sampled time") end}}
 package.loaded["src.render.Assets"]={register=function() end,installLoader=function() end}
 package.loaded["src.render.TileRenderer"]={recolorSample=
@@ -37,6 +37,7 @@ local FX=require("src.render.PaletteFX")
 local SR=require("src.render.SpriteRenderer")
 local ResourceOwner=require("src.mods.ResourceOwner")
 local Player=require("src.world.Player")
+local NPC=require("src.world.NPC")
 package.loaded["src.core.Game"]={stack={top=function() return nil end}}
 local Tuning=dofile("character_tuning.lua")
 local function loadLocal(path,...) return assert(loadfile(path))(...) end
@@ -209,9 +210,9 @@ for _,field in ipairs({"onBike","surfing","fishing","spinning","holeSink"}) do
 end
 actor.facing="NE"; status("unsupported"); actor.facing="down"
 actor.sprite.def.id="UNKNOWN"; status("missing_model")
-actor.sprite.def.id="SPRITE_BLUE"; status("unsupported")
+actor.sprite.def.id="SPRITE_BLUE"; status("resolved")
 actor.sprite.def.id="SPRITE_RED"
-state.player={}; status("unsupported"); state.player=actor
+state.player={}; status("resolved"); state.player=actor
 actor.sprite.def.frames=1; status("missing_pose"); actor.sprite.def.frames=6
 actor.pose=function() poseCalls=poseCalls+1; error("private details") end
 local err=resolve(api)
@@ -229,6 +230,193 @@ check(unavailable.status=="resource_unavailable" and unavailable.reason=="textur
     "recolor allocation failure is a resource status")
 failImages=false
 check(resolve(api).status=="resolved","resource retry recovers")
+
+-- Real NPC pose/walkPhase and palette setters; native-shaped bodies, no ROM.
+local function npcFor(id, frames, source, index)
+    local npc=setmetatable({id="TEST_obj_"..(index or 1),mapId="TEST",
+        def={sprite=id,index=index or 1},px=64,py=80,facing="down",
+        moving=false,animClock=0,stepFlip=false,visualElevation=0,
+        sprite=setmetatable({def={id=id,frames=frames,walker=frames==6,
+            paletteSource=source or "ROM:SpriteSheetPointerTable[2]"},
+            seed="TEST_obj_"..(index or 1)}, {__index=SR})}, {__index=NPC})
+    function npc:pose() poseCalls=poseCalls+1; return NPC.pose(self) end
+    return npc
+end
+local function resolveNPC(api,npc,want)
+    local count=poseCalls
+    local value=api.resolveCharacter(npc,context)
+    check(poseCalls==count+1,"one actual NPC pose observation")
+    check(value.status==(want or "resolved"),"NPC status: "..tostring(value.reason))
+    if value.status~="resolved" then check(value.elements==nil,"failure has no elements") end
+    return value
+end
+local npc=npcFor("SPRITE_OAK",6)
+local npcBase=resolveNPC(api,npc)
+check(npcBase.elements[1].geometry.key~=e.geometry.key,"NPC uses distinct authored model")
+check(npcBase.elements[1].texture.imageData==resolve(api).elements[1].texture.imageData,
+    "same source/palette shares recolor across different models")
+local npcGait={}
+for _,facing in ipairs({"down","right","up","left"}) do
+    npc.facing=facing
+    for _,phase in ipairs({0,1}) do
+        for _,flip in ipairs({false,true}) do
+            npc.moving=true; npc.animClock=(flip and 16 or 0)+(phase==1 and 4 or 0)
+            local part=resolveNPC(api,npc).elements[1]
+            local mirror=(facing=="right") ~= (phase==1 and flip)
+            local key=(phase==1 and "walk" or "idle")..tostring(mirror)
+            if npcGait[key] then check(npcGait[key]==part.geometry.key,"NPC gait shares variants") end
+            npcGait[key]=part.geometry.key
+            local angle=({down=0,right=math.pi/2,up=math.pi,left=-math.pi/2})[facing]
+            check(near(part.localTransform[1],math.cos(angle)) and near(part.localTransform[3],math.sin(angle))
+                and near(part.localTransform[9],-math.sin(angle)) and part.localTransform[6]==1,
+                "NPC cardinal yaw and actual movement suspend breathing")
+        end
+    end
+end
+check(npcGait.walkfalse~=npcGait.walktrue and npcGait.idlefalse~=npcGait.walkfalse,"native NPC feet alternate")
+npc.marching=true
+check(resolveNPC(api,npc).elements[1].localTransform[6]>1,"marching without translation may breathe")
+npc.marching=nil; npc.moving=false; npc.facing="down"
+-- Observe the actual native step lifecycle: departure, translation, landing.
+local stepping=npcFor("SPRITE_OAK",6)
+stepping.cellX,stepping.cellY,stepping.targetX,stepping.targetY=4,5,4,6
+stepping.progress=0; stepping.moving=true
+check(resolveNPC(api,stepping).elements[1].localTransform[6]==1,"NPC departure suspends breath")
+for tick=1,32 do
+    stepping:update(nil,nil)
+    local stepResult=resolveNPC(api,stepping)
+    check(stepResult.nativeOrigin.z==stepping.py and stepResult.nativeOrigin.lift==0,"native step position")
+    if tick<32 then check(stepResult.elements[1].localTransform[6]==1,"NPC translation suspends breath") end
+end
+check(not stepping.moving and stepping.stepLanded==nil and stepping.py==96,"NPC landing has no player arrival flag")
+check(resolveNPC(api,stepping).elements[1].localTransform[6]>1,"NPC landing resumes breath")
+local rested=resolveNPC(api,npc)
+check(rested.elements[1].localTransform[6]>1,"NPC breath at rest without stepLanded")
+local other=npcFor("SPRITE_OAK",6,nil,2)
+local otherRest=resolveNPC(api,other)
+check(otherRest.elements[1].geometry.vertices==rested.elements[1].geometry.vertices
+    and otherRest.elements[1].geometry.key==rested.elements[1].geometry.key,"NPC bodies share geometry")
+check(not near(otherRest.elements[1].localTransform[6],rested.elements[1].localTransform[6]),"entity breathing desynchronized")
+local repeatRest=resolveNPC(api,npc)
+for i=1,16 do check(repeatRest.elements[1].localTransform[i]==rested.elements[1].localTransform[i],"NPC repeat deterministic") end
+for _,elevation in ipairs({0.5,-0.25}) do
+    npc.visualElevation=elevation
+    local value=resolveNPC(api,npc)
+    check(value.nativeOrigin.x==64 and value.nativeOrigin.z==80 and value.nativeOrigin.lift==elevation*16,
+        "NPC signed elevation applied once")
+    check(value.anchorOffset.x==8 and value.anchorOffset.z==8 and value.anchorOffset.y==0
+        and value.elements[1].localTransform[8]==0,"NPC intrinsic pivot and ordinary anchor")
+end
+npc.visualElevation=0
+-- Real palette setters keep the observed sprite override ahead of actor fallback.
+FX.mode="redpp"
+local paletteA={{255,250,240},{160,100,90},{60,50,40},{10,5,0}}
+local paletteB={{250,255,240},{100,160,90},{50,60,40},{5,10,0}}
+check(npc:setObjPaletteOverride(paletteA),"native individual palette setter")
+check(other:setObjPaletteOverride(paletteB),"second native palette setter")
+local pa,pb=resolveNPC(api,npc).elements[1],resolveNPC(api,other).elements[1]
+pixelsEqual(pa.texture.imageData,paletteA); pixelsEqual(pb.texture.imageData,paletteB)
+check(pa.geometry.key==pb.geometry.key and pa.texture.key~=pb.texture.key,"individual palettes share geometry")
+npc.objPaletteOverride=paletteB
+pixelsEqual(resolveNPC(api,npc).elements[1].texture.imageData,paletteA)
+npc.sprite.gen1ObjColors=nil
+check(resolveNPC(api,npc).elements[1].texture.imageData==pb.texture.imageData,"actor palette fallback shares texture")
+npc:setObjPaletteOverride(nil); other:setObjPaletteOverride(nil)
+for _,version in ipairs({"red","blue","yellow"}) do
+    local npcAPI,npcOwner=setup(version,false)
+    for _,mode in ipairs(FX.MODES) do
+        FX.mode=mode
+        local colors=FX.usesGbcPack() and FX.spriteObp(npc.sprite.def,npc.sprite.seed)
+            or FX.usesSpriteObp() and FX.ogObjWorld() or FX.effectiveColors(context.mapColors)
+        pixelsEqual(resolveNPC(npcAPI,npc).elements[1].texture.imageData,colors)
+    end
+    FX.mode="redpp"
+    for index,assignment in pairs(FX.worldPack().spriteAssignment) do
+        if assignment=="random" then
+            npc.sprite.def.paletteSource="ROM:SpriteSheetPointerTable["..index.."]"
+            for _,seed in ipairs({"TEST_obj_1","TEST_obj_2"}) do
+                npc.sprite.seed=seed
+                pixelsEqual(resolveNPC(npcAPI,npc).elements[1].texture.imageData,FX.spriteObp(npc.sprite.def,seed))
+            end
+            break
+        end
+    end
+    npc.sprite.def.paletteSource="ROM:SpriteSheetPointerTable[2]"
+    npc.sprite.seed=npc.id
+    npcOwner:releaseAll()
+end
+GameVersion.set("red"); FX.mode="gbc"
+local savedMapColors=context.mapColors
+context.mapColors=nil; resolveNPC(api,npc,"resource_unavailable"); context.mapColors=savedMapColors
+FX.mode="redpp"; npc.sprite.gen1ObjColors={{0,0,0}}
+resolveNPC(api,npc,"resource_unavailable"); npc.sprite.gen1ObjColors=nil
+FX.customRamp=paletteA
+pixelsEqual(resolveNPC(api,npc).elements[1].texture.imageData,FX.effectiveColors(context.mapColors))
+FX.customRamp=nil; FX.mode="gbc"
+-- Native appearance switches use observed identity, never the original object ID.
+npc.sprite={def={id="SPRITE_BLUE",frames=6,walker=true}}
+check(resolveNPC(api,npc).elements[1].geometry.key~=npcBase.elements[1].geometry.key,"active native sprite identity")
+npc.sprite.def.id="MOD_UNKNOWN"; resolveNPC(api,npc,"missing_model")
+npc.sprite.def.id="SPRITE_OAK"; npc.def.owner="porygonal_ecosystem"
+resolveNPC(api,npc,"unsupported"); npc.def.owner=nil
+npc.frameOverride=0; resolveNPC(api,npc,"unsupported"); npc.frameOverride=nil
+npc.sprite.def.trueColor=true; resolveNPC(api,npc,"unsupported"); npc.sprite.def.trueColor=nil
+npc.sprite.def.frames=7; resolveNPC(api,npc,"missing_pose"); npc.sprite.def.frames=6
+for _,field in ipairs({"visible","destroyed"}) do
+    npc[field]=field=="destroyed"
+    local count=poseCalls
+    local value=api.resolveCharacter(npc,context)
+    check(value.status=="hidden" and not value.elements and poseCalls==count,"NPC visibility before pose")
+    npc[field]=nil
+end
+
+-- Every registered ordinary family against real PAK assets (including aliases).
+for _,group in ipairs({"redBlue","yellow"}) do
+    local version=loadLocal("game_version_profile.lua"); version.configure(group)
+    local registry=loadLocal("character_registry.lua",Tuning,version)
+    local allAPI,allOwner=setup(group=="yellow" and "yellow" or "red",false)
+    local identities,statics,walks,missing,unique=0,0,0,0,{}
+    local seenGeometry={}
+    for id,def in pairs(registry.characters) do
+        identities=identities+1; unique[def.base]=true
+        if def.type=="static" then statics=statics+1 end
+        local body=npcFor(id,def.type=="static" and 1 or 6)
+        for _,frame in ipairs({0,3}) do
+            body.moving=frame==3; body.animClock=frame==3 and 20 or 0; body.facing="right"
+            local replacement=registry.lookup(id,frame,true,"right",{isPlayer=false})
+            local exists=fixture.available[replacement.asset.mesh]
+            local value=resolveNPC(allAPI,body,exists and "resolved" or "resource_unavailable")
+            if exists then
+                local part=value.elements[1]
+                local key=replacement.asset.mesh..tostring(replacement.mirror)
+                if seenGeometry[key] then check(seenGeometry[key]==part.geometry.vertices,"registry aliases share geometry") end
+                seenGeometry[key]=part.geometry.vertices
+                if def.type=="static" then
+                    check(part.localTransform[3]==0 and part.localTransform[9]==0,"static facing fixed down")
+                    local left=part.geometry.vertices
+                    body.facing="left"
+                    check(resolveNPC(allAPI,body).elements[1].geometry.vertices==left,"static ignores mirror")
+                    if def.idle_animation==false then check(part.localTransform[6]==1,"static breathing disabled") end
+                end
+            else
+                check(value.reason=="asset","absent walk asset explicitly diagnosed")
+            end
+            if frame==3 and def.type~="static" then
+                if exists then walks=walks+1 else missing=missing+1 end
+            end
+        end
+        -- One-frame idle-only native sprites never request an invented walk.
+        if def.type~="static" then
+            body.sprite.def.frames=1; body.sprite.def.walker=false
+            check(resolveNPC(allAPI,body).status=="resolved","native idle-only representation")
+        end
+    end
+    local models=0; for _ in pairs(unique) do models=models+1 end
+    print(string.format("Registry %s: %d identities / %d bases; %d static IDs; %d walk IDs; %d absent walk IDs",
+        group,identities,models,statics,walks,missing))
+    allOwner:releaseAll()
+end
+GameVersion.set("red")
 owner:releaseAll(); owner:releaseAll()
 n=poseCalls
 local old=api.resolveCharacter(actor,context)
@@ -328,4 +516,4 @@ for cycle=1,2 do
     check(made==freed,"native loader releases every owned ImageData")
     run.release()
 end
-print("PASS native character core: "..checks.." checks; real Red V4/PNG; native pose/palettes; simulated services/F5")
+print("PASS native character core: "..checks.." checks; real registry V4/PNG; native Player/NPC pose/palettes; simulated services/F5")

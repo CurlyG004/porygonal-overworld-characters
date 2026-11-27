@@ -765,6 +765,7 @@ assert(
 
     local assetCache = {}
     local textureCache = {}
+    local recolorCache = {}
     local ownedImages = {}
     local retired = false
 
@@ -783,6 +784,7 @@ assert(
         end
         assetCache = {}
         textureCache = {}
+        recolorCache = {}
         packageState.bytes, packageState.index = nil, nil
     end
 
@@ -1261,6 +1263,8 @@ end
         end
 
 
+        -- Recoloring depends on the source texture and palette, never the mesh.
+        recolorCache[textureData] = recolorCache[textureData] or {}
         local asset = {
 
             vertices =
@@ -1282,7 +1286,7 @@ end
                 definition.paletteMode,
 
             paletteImageData =
-                {}
+                recolorCache[textureData]
         }
 
 
@@ -1548,21 +1552,27 @@ end
                 or (type(actor.hasAppearanceOverride) == "function" and actor:hasAppearanceOverride())) then
                 return result("unsupported", "special_appearance")
             end
+            if actor.frameOverride ~= nil or sprite.cellFrames
+                or (not isPlayer and actor.def and actor.def.owner ~= nil) then
+                return result("unsupported", "special_appearance")
+            end
             if not Registry.characters[id] then return result("missing_model", "unassigned_identity") end
-            if not isPlayer then return result("unsupported", "actor_scope") end
-            if id ~= "SPRITE_RED" or Registry.characters[id].base ~= "red" then
-                return result("unsupported", "player_identity")
-            end
             if sprite.def.trueColor then return result("unsupported", "true_color") end
-            if sprite.def.walker ~= true or sprite.def.frames ~= 6
+            local frames = sprite.def.frames or 1
+            if (frames ~= 1 and frames ~= 3 and frames ~= 6)
+                or (sprite.def.walker and frames ~= 6)
                 or (phase ~= 0 and phase ~= 1) then
-                return result("missing_pose", "on_foot_pose")
+                return result("missing_pose", "native_pose")
             end
-            local replacement = Registry.lookup(id, frame, mirror, facing, {isPlayer = true})
+            local replacement = Registry.lookup(id, frame, mirror, facing, {isPlayer = isPlayer})
             if not replacement then return result("missing_pose", "registry_pose") end
             if replacement.type or not replacement.asset then
                 return result("unsupported", "artistic_path")
             end
+            -- Registry static definitions fix facing and disable reflection.
+            facing = replacement.facing or facing
+            mirror = replacement.mirror
+            if not yaw[facing] then return result("unsupported", "artistic_path") end
 
             local function nativeColors()
                 if PaletteFX.customRamp then
@@ -1597,10 +1607,11 @@ end
 
             local sx, sy, sz = 1, 1, 1
             local cfg = Registry.idle_animation or {}
-            -- stepLanded retains the final translated frame after moving clears.
+            -- Player alone exposes stepLanded. NPC marching animates in place.
             -- No position history: repeat resolutions cannot advance animation.
+            local moving = actor.moving and (isPlayer or not actor.marching)
             if cfg.enabled ~= false and replacement.idle_animation ~= false
-                and not actor.moving and not actor.stepLanded then
+                and not moving and not (isPlayer and actor.stepLanded) then
                 local key = tostring(actor.id or (actor.def and actor.def.name) or actor)
                 local number = tonumber(key:match("(%d+)%D*$"))
                 local unit
@@ -1616,7 +1627,7 @@ end
                 sx = 1 - b * (cfg.scale_xz or 0.003)
                 sz = sx
             end
-            -- Authored Red geometry is already at scale 1 with its own pivot.
+            -- Ordinary authored geometry is already at scale 1 with its own pivot.
             local c, s = math.cos(yaw[facing]), math.sin(yaw[facing])
             return {
                 status = "resolved",

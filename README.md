@@ -9,7 +9,7 @@ It is designed for **Gen1Recomp / Gen1Recomp++** and integrates with supported 3
 On **Dev_01**, the renderer-independent CPU provider is available as
 `mod.find("PORYGONAL_OVERWORLD_CHARACTERS").exports.characters` (API v1).
 See the [public character contract](docs/characters_api.md) for supported
-Red on-foot poses, acquisition, placement and resource ownership.
+ordinary Player/NPC poses, registry coverage, acquisition, placement and resource ownership.
 Historical integrations default to **OFF** in the native mod options
 (`historical_integrations`); changing this option requires reconstruction/F5.
 The historical feature and renderer lists below describe the existing adapters,
