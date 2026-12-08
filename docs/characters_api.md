@@ -3,9 +3,43 @@
 ## Availability and acquisition
 
 Namespace: `mod.find("PORYGONAL_OVERWORLD_CHARACTERS").exports.characters`.
-The facade contains exactly `apiVersion = 1` and
-`resolveCharacter(actor, context) -> result` (dot call, no `self`).
+The facade contains `apiVersion = 1`, `resolveCharacter(actor, context) -> result`
+and optional `resolveFly(context) -> result` (dot calls, no `self`).
 Contract version, manifest API, mod version and PAK version are independent.
+
+## Independent mounted capability (ENV-T089 v1.0)
+
+Optional dot call: `characters.resolveMounted(context, request) -> result`.
+Check this function explicitly; `resolveFly` alone does not imply support.
+Characters remains API v1. `resolveCharacter` and native `resolveFly` keep their
+existing behavior. No synthetic native actor or Fly counter is required.
+
+`context` follows the existing palette contract: native `state.player.sprite`,
+finite `time`, raw `mapColors` where required and optional `sourceMap`.
+`request.facing` supplies orientation using the existing yaw convention.
+Supply either finite `request.time` in seconds or explicit `request.pose`
+(`"idle"` / `"walk"`). Explicit pose wins; otherwise both elements alternate
+idle/walk synchronously every 0.05 seconds. The consumer owns that time and pauses.
+
+The result uses the existing complete two-element CPU schema. Both
+`nativeOrigin` and `anchorOffset` are zero: the consumer supplies its own world
+anchor. Each local matrix is `R(yaw) * T(partOffset)`, with no additional scale.
+Bird offset is (0,0,0); Red is (0,8,-5), rotated by that same yaw exactly once.
+OWC owns these relative artistic transforms; OWE owns trajectory, world placement,
+terrain elevation and altitude. OWE's renderer applies `T(worldPosition)` once,
+without a second terrain sample, map placement, anchor offset or rotation.
+
+Resources remain `assets/bird_idle.lua`, `assets/bird_walk.lua`,
+`assets/red_mount_idle.lua`, `assets/red_mount_walk.lua` from
+`assets/porygonal_characters.pak` and `assets/grayscale_palette.png`. Existing
+CPU geometry/texture caches and borrowed-resource lifetimes are reused. Failure
+of either part returns the existing failure status without partial `resolved`
+elements. Retirement returns `error/core_retired`.
+
+Palette behavior matches ENV-T087 v1.1: rider follows the ordinary player's
+OBJ/custom-ramp policy; Bird retains its historical policy, including its
+ADVANCED sprite-OBP resolution. Raw `mapColors` are not used as a shared ramp.
+No dependency on `flyFade`, `flyAnim`, `flyDest`, `flyArrive` or `playerHidden`.
 
 Acquire from the native `mods.loaded` event after all entries have run. A
 consumer can declare `PORYGONAL_OVERWORLD_CHARACTERS` in its manifest's
@@ -243,7 +277,7 @@ status returns `{status=...,reason=...}` with no graphical elements.
 
 | Status | Meaning / current reasons |
 | --- | --- |
-| `resolved` | Complete CPU representation, exactly one element; no reason field. |
+| `resolved` | Complete CPU representation: one ordinary element, or two Fly elements; no reason field. |
 | `hidden` | Native `visible==false`, destroyed actor, playerHidden/Fly masking (`native_visibility`), or nil pose sprite (`native_pose_hidden`). Checked before artistic loading. Camera culling is excluded. |
 | `missing_model` | No registry assignment for observed identity (`unassigned_identity`). |
 | `missing_pose` | Known identity lacks a supported native sheet/phase (`native_pose`) or lookup result (`registry_pose`). |
@@ -255,6 +289,111 @@ Gameplay visibility takes precedence over model availability. A hidden actor
 cannot become a missing model. Special player states never fall back silently
 to ordinary Red. The consumer decides diagnostics and per-actor fallback;
 one failure does not require changing its entire world pipeline.
+
+## Optional native Fly presentation (ENV-T087 v1.0)
+
+Capability-check `type(characters.resolveFly) == "function"`; API v1 and
+`resolveCharacter` remain compatible. Older consumers may ignore this method.
+A provider without it remains usable for ordinary characters. Consumers without
+this capability get no independent Fly presentation; native player masking
+still applies, with no special 2D fallback.
+
+Call `resolveFly(context)` at most once per rendered frame before visible/shadow
+passes. Context has the same `state`, finite `time`, `mapColors` and optional
+`sourceMap` as ordinary resolution; use the current native map's palette/source.
+`time` is accepted for contract consistency but never advances Fly. No actor
+or artistic model ID is passed. The resolver only observes native state, never
+changes entities, movement, visibility, transitions, input locks or counters.
+
+A complete `resolved` result has two elements, mount then Red rider, with the
+existing borrowed CPU geometry, opaque keys, ImageData texture and row-major
+`localTransform`. Both select idle/walk together from native elapsed frames:
+`floor(frames/3) % 2`, preserving the 0.05 s cadence at 60 Hz. Departure elapsed
+frames are phase-local `t` plus 0/24/60/100; arrival restarts at `t`. Paused
+counters (including arrival `t=0` throughout the incoming fade) freeze both
+trajectory and poses, regardless of context time or repeated resolution.
+
+| Native phase | Artistic phase | Native frames / seconds | Historical seconds |
+| --- | --- | --- | --- |
+| `flyFade` | Ordinary player; Fly hidden | 28 / 0.466667 | Native lead-in |
+| `flyAnim.flap` | Mounted pause, yaw +90 degrees | 24 / 0.400000 | 0.50 |
+| `flyAnim.path1` | Linear (0,0) to (+64,+28) | 36 / 0.600000 | 0.55 |
+| `flyAnim.hold` | Visible hold at (+64,+28), yaw +90 | 40 / 0.666667 | 0.30 |
+| `flyAnim.path2` | Linear (+64,+28) to (-64,+45), yaw -90 | 33 / 0.550000 | 1.05 |
+| `playerHidden` / outgoing transition | Hidden | 24 / 0.400000 | Native transition |
+| Incoming transition, `flyArrive.t=0` | Frozen approach start (+64,+28), yaw -90 | 24 / 0.400000 | Native transition |
+| `flyArrive` approach | Quadratic deceleration to anchor, `(1-p)^2` remaining | 36*0.80/0.98 = 29.387755 / 0.489796 | 0.80 |
+| `flyArrive` settle | Mounted at anchor, yaw -90 | 36*0.18/0.98 = 6.612245 / 0.110204 | 0.18 |
+| `flyArrive=nil` | Ordinary player immediately | No extra delay | Native lifecycle |
+
+Departure totals 133 frames = 2.216667 s instead of 2.40 s. Arrival totals
+36 frames = 0.60 s instead of 0.98 s, excluding the frozen incoming fade.
+Arrival reaches the exact anchor at integer `t=30` and holds through `t=35`;
+at `t=36` the engine removes arrival. Phase limits are exclusive, as in native
+update; unknown/exhausted departure phases are hidden. The historical yaw
+reversal at the second pass is intentional. Departure phases map directly to
+native windows; arrival preserves the tuning's landing/settle duration ratio.
+Historical departure duration settings remain historical adapter settings and
+do not override native phase lengths here.
+
+Resources come through `Registry.lookupFly(pose)` and the existing PGCHAR04 CPU
+reader: `bird_idle`, `bird_walk`, `red_mount_idle`, `red_mount_walk`, all logical
+`assets/*.lua` paths inside the unchanged PAK, with `assets/grayscale_palette.png`.
+Fly base-color selection (ENV-T087 v1.1) is separate for each part. The Red
+rider follows ordinary `resolveCharacter`: custom ramp through `effectiveColors`
+first; otherwise ADVANCED uses the sprite's `gen1ObjColors`, then the player's
+`objPaletteOverride`, then the native sprite OBP/seed; OG RED/BLUE uses
+`ogObjWorld`; remaining modes use `effectiveColors(context.mapColors)`.
+
+The Bird mount retains Potato Voxel's historical `colorsForMap` policy:
+ADVANCED supplies no map ramp and resolves the native player sprite's own
+OBP/seed through the version palette resolver; other modes use
+`effectiveColors(context.mapColors)`. Registry Fly parts both use the same
+four-shade source texture and `paletteMode="gen1"`; there is no separate Bird
+species palette or Ecosystem identity. Bird does not inherit rider-only OBJ
+overrides or the boot-ROM OG object palette. As in the historical adapter, the
+ADVANCED mount path does not apply the global custom ramp; the rider honors it
+like the ordinary player. In other modes the mount honors `effectiveColors`,
+including the custom ramp. Both poses of each part share this same selection.
+
+v1.0 incorrectly passed raw map colors directly to the version resolver for
+both parts. That bypassed native OBJ selection and display-mode transformation;
+it was not a cache-key defect. Recoloring still uses the existing CPU path and
+source-image/full-RGB-ramp cache; equal ramps share ImageData and opaque texture
+keys, while different ramps remain distinct. The 2x2 source provides the same
+four shade slots to ordinary Red and mounted Red without a remapping override.
+No new rider variant, mirrored geometry or breathing scale is introduced.
+
+`nativeOrigin={x=player.px,z=player.py,lift=0}` and
+`anchorOffset={x=8,y=0,z=8}` identify the common ground anchor. Each local matrix
+is `T(trajectory) * R(yaw) * T(partOffset)`. Bird offset is (0,0,0), rider
+(0,8,-5); the rider offset rotates with the assembly. Artist settings remain
+in `character_tuning.lua` (`mounts.bird`, `fly.animation`) and their semantic
+mapping in `character_registry.lua` (`fly_mount`, `fly_animation`, `lookupFly`).
+
+OWC owns models, palettes, poses and local choreography. OWE samples Ground
+Height at (player.px+8, player.py+8), never beneath the airborne displacement,
+then composes `T(native anchor + ground height + map placement) * localTransform`.
+Each term is applied once. OWE prepares both elements in its existing Characters
+GPU cache and reuses the exact draw records for solar shadows and visible
+rendering, including Characters Outline family 2. Camera behavior is unchanged.
+
+Statuses actually returned by Fly:
+
+| Status | Reasons |
+| --- | --- |
+| `resolved` | Complete two-element assembly only; no reason. |
+| `hidden` | `native_visibility`: no active phase, flyFade, playerHidden, unknown or exhausted phase. No elements. |
+| `missing_pose` | `registry_pose`: missing/incomplete composite definition. |
+| `resource_unavailable` | `native_palette`, `asset`, `texture`: invalid palette or unavailable part resource. No partial resolved assembly. |
+| `error` | `invalid_input`, `invalid_actor`, `resolution_failed`, `core_retired`, following existing conventions. |
+
+There is no departure/arrival history, map-change inference or independent
+clock. Same-map Fly, map changes, interruption, OFF/ON and snapshot reconstruction
+resolve only current native state. Provider retirement guards before resource
+access and shares existing CPU owner cleanup; consumer release/replacement
+uses existing GPU cleanup. OWE deduplicates Fly diagnostics and never restores
+a hidden terrestrial player because optional resolution failed.
 
 ## Lifecycle and historical integrations
 
@@ -331,12 +470,13 @@ walk. Idle-only native sheets remain supported; a forced walk request is an
 explicit asset failure. No missing assets are created or remapped.
 
 Remaining exclusions: diagonals, special/overridden player states, bike,
-Surf, fishing, spinning, hole-sink, composites, authored tileset `spe1` figures,
+Surf, fishing, spinning, hole-sink, ordinary actor composites (independent native Fly is supported above), authored tileset `spe1` figures,
 true-color sheets, multipart cell sheets, explicit `frameOverride`, and mod-owned
 NPC definitions (`actor.def.owner` present, including Ecosystem/TCG paths).
 Unknown observed IDs return `missing_model`; mod-owned actors and recognized
 special paths return `unsupported`. Hidden actors always take precedence.
-No GPU resource, terrain sampling, camera, gameplay, adapter or composite is supplied.
+No GPU resource, terrain sampling, camera, gameplay or adapter is supplied.
+The optional Fly method supplies only the CPU composite described above.
 
 Run from this repository:
 

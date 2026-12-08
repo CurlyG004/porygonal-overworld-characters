@@ -1642,9 +1642,213 @@ end
             }
         end
 
+        -- Native Fly is an independent presentation, not a synthetic actor.
+        -- Phase lengths mirror OverworldController's 60 Hz counters. No history
+        -- or wall clock: reconstruction and same-map arrivals need no detection.
+        local function resolveFly(context)
+            if type(context) ~= "table" or type(context.state) ~= "table"
+                or not finite(context.time)
+                or (context.sourceMap ~= nil and type(context.sourceMap) ~= "table") then
+                return result("error", "invalid_input")
+            end
+            local state = context.state
+            if state.flyFade or state.playerHidden
+                or not (state.flyAnim or state.flyArrive) then
+                return result("hidden", "native_visibility")
+            end
+            local player = state.player
+            if type(player) ~= "table" or not finite(player.px) or not finite(player.py) then
+                return result("error", "invalid_actor")
+            end
+            local cfg = Registry.fly_animation or {}
+            local x, y, angle, frames = 0, 0, math.pi / 2, 0
+            if state.flyArrive then
+                local t = state.flyArrive.t
+                if not finite(t) or t < 0 then return result("error", "invalid_input") end
+                if t >= 36 then return result("hidden", "native_visibility") end
+                -- Fit the historical approach/settle ratio into 36 native frames.
+                local landing = math.max(cfg.landing_duration or 0.80, 0.001)
+                local settle = math.max(cfg.settle or 0.18, 0)
+                local p = math.min(1, t / (36 * landing / (landing + settle)))
+                local remaining = (1 - p) * (1 - p)
+                x = (cfg.landing_distance or 64) * remaining
+                y = (cfg.landing_height or 28) * remaining
+                angle, frames = -math.pi / 2, t
+            else
+                local anim = state.flyAnim
+                local t = anim.t
+                if not finite(t) or t < 0 then return result("error", "invalid_input") end
+                local distance, height = cfg.departure_distance or 64, cfg.departure_height or 28
+                if anim.phase == "flap" then
+                    if t >= 24 then return result("hidden", "native_visibility") end
+                    frames = t
+                elseif anim.phase == "path1" then
+                    if t >= 36 then return result("hidden", "native_visibility") end
+                    x, y, frames = distance * t / 36, height * t / 36, 24 + t
+                elseif anim.phase == "hold" then
+                    if t >= 40 then return result("hidden", "native_visibility") end
+                    x, y, frames = distance, height, 60 + t
+                elseif anim.phase == "path2" then
+                    if t >= 33 then return result("hidden", "native_visibility") end
+                    local returnDistance = cfg.return_distance or distance
+                    x = returnDistance * (1 - 2 * t / 33)
+                    y = height + ((cfg.return_height or 45) - height) * t / 33
+                    angle, frames = -math.pi / 2, 100 + t
+                else
+                    return result("hidden", "native_visibility")
+                end
+            end
+            -- One shared pose every three logical frames = historical 0.05 s.
+            local pose = math.floor(frames / 3) % 2 == 0 and "idle" or "walk"
+            local definition = Registry.lookupFly(pose)
+            if not definition or not definition.parts or #definition.parts ~= 2 then
+                return result("missing_pose", "registry_pose")
+            end
+            local sprite = player.sprite
+            local function colorsForPart(role)
+                if role == "rider" then
+                    -- Match the ordinary player's native OBJ/custom-ramp policy.
+                    if PaletteFX.customRamp then
+                        return PaletteFX.effectiveColors(context.mapColors)
+                    elseif PaletteFX.usesGbcPack() then
+                        return resolveCharacterColors(sprite, sprite.gen1ObjColors or player.objPaletteOverride)
+                    elseif PaletteFX.usesSpriteObp() then
+                        return PaletteFX.ogObjWorld()
+                    end
+                elseif PaletteFX.usesGbcPack() then
+                    -- Historical Fly mount: colorsForMap supplied nil in ADVANCED,
+                    -- so the version resolver selected this sprite's own OBP/seed.
+                    return resolveCharacterColors(sprite, nil)
+                end
+                return PaletteFX.effectiveColors(context.mapColors)
+            end
+            local floating, rider = definition.flying_offset or {}, definition.rider_offset or {}
+            local c, s = math.cos(angle), math.sin(angle)
+            local elements = {}
+            for _, part in ipairs(definition.parts) do
+                local paletteOK, colors = pcall(colorsForPart, part.role)
+                if not paletteOK or not validColors(colors) then
+                    return result("resource_unavailable", "native_palette")
+                end
+                local assetOK, asset = pcall(loadAsset, part.asset)
+                if not assetOK or not asset then return result("resource_unavailable", "asset") end
+                local textureOK, imageData = pcall(textureDataFor, asset, sprite, colors)
+                if not textureOK or not imageData then return result("resource_unavailable", "texture") end
+                local vertices, indices = asset.vertices, asset.indices
+                if not geometryKeys[vertices] then
+                    nextGeometry = nextGeometry + 1
+                    geometryKeys[vertices] = "g" .. nextGeometry
+                end
+                if not textureKeys[imageData] then
+                    nextTexture = nextTexture + 1
+                    textureKeys[imageData] = "t" .. nextTexture
+                end
+                local ox, oy, oz = floating.x or 0, floating.y or 0, floating.z or 0
+                if part.role == "rider" then
+                    ox, oy, oz = ox + (rider.x or 0), oy + (rider.y or 0), oz + (rider.z or 0)
+                end
+                elements[#elements + 1] = {
+                    geometry = {key = geometryKeys[vertices], vertices = vertices, indices = indices},
+                    texture = {key = textureKeys[imageData], imageData = imageData},
+                    -- T(trajectory) * R(yaw) * T(part): offsets turn together.
+                    localTransform = {c, 0, s, x + c*ox + s*oz,
+                                      0, 1, 0, y + oy,
+                                      -s, 0, c, -s*ox + c*oz, 0, 0, 0, 1}
+                }
+            end
+            return {status = "resolved", nativeOrigin = {x = player.px, z = player.py, lift = 0},
+                anchorOffset = {x = 8, y = 0, z = 8}, elements = elements}
+        end
+
+        -- Independent CPU assembly: OWE owns world position and lifecycle.
+        local function resolveMounted(context, request)
+            if type(context) ~= "table" or type(context.state) ~= "table"
+                or not finite(context.time)
+                or (context.sourceMap ~= nil and type(context.sourceMap) ~= "table")
+                or type(request) ~= "table" or (request.pose == nil and not finite(request.time))
+                or not yaw[request.facing] then
+                return result("error", "invalid_input")
+            end
+            local player = context.state.player
+            if type(player) ~= "table" or type(player.sprite) ~= "table" then
+                return result("error", "invalid_actor")
+            end
+            local angle = yaw[request.facing]
+            local pose = request.pose or (math.floor(request.time / 0.05) % 2 == 0 and "idle" or "walk")
+            if pose ~= "idle" and pose ~= "walk" then return result("missing_pose", "mounted_pose") end
+            local definition = Registry.lookupFly(pose)
+            if not definition or not definition.parts or #definition.parts ~= 2 then
+                return result("missing_pose", "registry_pose")
+            end
+            local sprite = player.sprite
+            local function colorsForPart(role)
+                if role == "rider" then
+                    -- Match the ordinary player's native OBJ/custom-ramp policy.
+                    if PaletteFX.customRamp then
+                        return PaletteFX.effectiveColors(context.mapColors)
+                    elseif PaletteFX.usesGbcPack() then
+                        return resolveCharacterColors(sprite, sprite.gen1ObjColors or player.objPaletteOverride)
+                    elseif PaletteFX.usesSpriteObp() then
+                        return PaletteFX.ogObjWorld()
+                    end
+                elseif PaletteFX.usesGbcPack() then
+                    -- Historical Fly mount: colorsForMap supplied nil in ADVANCED,
+                    -- so the version resolver selected this sprite's own OBP/seed.
+                    return resolveCharacterColors(sprite, nil)
+                end
+                return PaletteFX.effectiveColors(context.mapColors)
+            end
+            local floating, rider = definition.flying_offset or {}, definition.rider_offset or {}
+            local c, s = math.cos(angle), math.sin(angle)
+            local elements = {}
+            for _, part in ipairs(definition.parts) do
+                local paletteOK, colors = pcall(colorsForPart, part.role)
+                if not paletteOK or not validColors(colors) then
+                    return result("resource_unavailable", "native_palette")
+                end
+                local assetOK, asset = pcall(loadAsset, part.asset)
+                if not assetOK or not asset then return result("resource_unavailable", "asset") end
+                local textureOK, imageData = pcall(textureDataFor, asset, sprite, colors)
+                if not textureOK or not imageData then return result("resource_unavailable", "texture") end
+                local vertices, indices = asset.vertices, asset.indices
+                if not geometryKeys[vertices] then
+                    nextGeometry = nextGeometry + 1
+                    geometryKeys[vertices] = "g" .. nextGeometry
+                end
+                if not textureKeys[imageData] then
+                    nextTexture = nextTexture + 1
+                    textureKeys[imageData] = "t" .. nextTexture
+                end
+                local ox, oy, oz = floating.x or 0, floating.y or 0, floating.z or 0
+                if part.role == "rider" then
+                    ox, oy, oz = ox + (rider.x or 0), oy + (rider.y or 0), oz + (rider.z or 0)
+                end
+                elements[#elements + 1] = {
+                    geometry = {key = geometryKeys[vertices], vertices = vertices, indices = indices},
+                    texture = {key = textureKeys[imageData], imageData = imageData},
+                    -- R(yaw) * T(part); consumer applies its world anchor once.
+                    localTransform = {c, 0, s, c*ox + s*oz,
+                                      0, 1, 0, oy,
+                                      -s, 0, c, -s*ox + c*oz, 0, 0, 0, 1}
+                }
+            end
+            return {status = "resolved", nativeOrigin = {x = 0, z = 0, lift = 0},
+                anchorOffset = {x = 0, y = 0, z = 0}, elements = elements}
+        end
+
         charactersAPI = {apiVersion = 1, resolveCharacter = function(actor, context)
             if retired then return result("error", "core_retired") end
             local ok, value = pcall(resolve, actor, context)
+            if not ok then return result("error", "resolution_failed") end
+            return value
+        end, resolveMounted = function(context, request)
+            if retired then return result("error", "core_retired") end
+            local ok, value = pcall(resolveMounted, context, request)
+            if not ok then return result("error", "resolution_failed") end
+            return value
+        end, resolveFly = function(context)
+            if retired then return result("error", "core_retired") end
+            local ok, value = pcall(resolveFly, context)
             if not ok then return result("error", "resolution_failed") end
             return value
         end}
