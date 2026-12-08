@@ -1,4 +1,4 @@
-# Characters CPU API v1 — OWC-T043
+# Characters CPU API v1 — OWC-T044
 
 ## Availability and acquisition
 
@@ -88,7 +88,7 @@ identity of the acquired facade. There is no extra global generation counter.
 | `context` | Table | Required. |
 | `context.state` | Native Gen1 overworld state table | Required. Player identity uses `actor == state.player`. |
 | `context.time` | Finite number, seconds | Required. Sample `love.timer.getTime()` once per frame. No internal clock read or fallback to zero. |
-| `context.mapColors` | Raw native map palette, dense array of four `{r,g,b}` triples; finite RGB in 0..255 | No default. Needed by map/display-color modes, including a custom ramp. Optional for ADVANCED and Red/Blue OG hardware OBJ mode. Never pre-apply `effectiveColors`. |
+| `context.mapColors` | Raw native map palette, dense array of four `{r,g,b}` triples; finite RGB in 0..255 | No default. Needed by vanilla map/display-color modes, including a custom ramp. Optional for ADVANCED, Red/Blue OG hardware OBJ mode and Ecosystem bodies. Never pre-apply `effectiveColors`. |
 | `context.sourceMap` | Native map table | Optional; provenance is `state.map` when omitted. This version receives the map's raw colors explicitly and does not look up map palettes or compute map offsets. |
 
 Native actor fields are read, never changed by OWC. The native `pose()` itself
@@ -106,6 +106,8 @@ be 0 or 1. The exact observed `sprite.def.id` selects the existing versioned
 registry, including native NPC appearance switches to another registered
 vanilla sprite. The original object definition is not used as an artistic
 fallback. No approximate filename matching is used.
+The explicit Player diagonal appearance exception is described below; its
+identity comes from the selected token, never from `sprite.def.id`.
 
 Missing/invalid required input yields `error`; a missing or unusable required
 palette yields `resource_unavailable`. Internal failures are caught and return
@@ -173,10 +175,11 @@ stability is promised across retirement, F5 or contract versions.
 
 X east, Y elevation, Z south; reference facing +Z. One gameplay cell is 16
 units, initial numerical scale 1:1. Yaw is down 0, right +pi/2, up pi, left
--pi/2, with `x'=cos(theta)*x+sin(theta)*z` and
+-pi/2; SE +pi/4, NE +3pi/4, NW -3pi/4, SW -pi/4, with
+`x'=cos(theta)*x+sin(theta)*z` and
 `z'=-sin(theta)*x+cos(theta)*z`.
 
-OWC composes `RotationY * authored scale * breathing scale`. Ordinary models'
+OWC composes `Translation(0, artisticOffsetY, 0) * RotationY * authored scale * breathing scale`. Ordinary models'
 authored scale is 1 and their pivots are preserved; no bounding-box normalization. The
 consumer must not reapply yaw, scale, breathing, mirror or calibration.
 The current ordinary registry has no extra per-model scale/translation
@@ -221,6 +224,68 @@ as soon as `moving` clears; its resting flip is `stepFlip`, and moving flip
 comes from `animClock`. OWC consumes this observed tuple without deriving a
 second gait clock. NPC `pose()` already subtracts `visualElevation * 16` from
 physical Y; the same signed lift formula therefore includes elevation once.
+
+### Diagonal Player locomotion and foreground priority
+
+The existing `Registry.lookupDiagonalAppearance` recognizes exactly twelve
+token IDs: `PORYGONAL_DIAGONAL_{NE,NW,SE,SW}_{idle,walk1,walk2}`. The resolver
+queries native `Player:hasAppearanceOverride()` after its single pose
+observation. It accepts a diagonal only when the returned selected token's
+`sprite` is exactly the observed sprite. `token.spriteId` supplies identity;
+cell-based fixed one-frame sheets need no `sprite.def.id`. An invalid known
+sheet returns `missing_pose/native_pose`; it cannot fall back to ordinary Red.
+Other special player paths retain their existing unsupported statuses.
+
+Source priority is native visibility, native selected appearance (foreground
+before eligible locomotion), exact diagonal token mapping, then ordinary
+cardinal pose/registry resolution. No physical input, intention, camera basis,
+position delta or movement-provider history is read by OWC. A provider's last
+diagonal `stepState` can be stale during a cardinal and is deliberately unused.
+
+Current DIA-T007 v1.1 emits these appearances only from committed diagonal
+step notifications, choosing their world dx/dy and native animationPhase.
+A one-button world diagonal therefore resolves diagonally; a two-button world
+cardinal follows the native cardinal tuple. Refused/turning diagonal intentions
+install no new diagonal pose. Rotation of the camera without movement changes
+neither path. This relies on Diagonal's existing presentation contract rather
+than implementing movement or interpreting inputs in OWC.
+
+`idle` selects existing `red_idle`; `walk1` and `walk2` select `red_walk`.
+East is mirrored, XOR `walk2` for the other foot. The explicit pose/mirror wins
+over native phase/flip, with no second gait or clock. Diagonal yaw replaces
+cardinal yaw in the same final `localTransform`; geometry, textures, palettes,
+breathing, anchor, signed lift and lifecycle use the common ordinary path.
+Rotation alone allocates no new CPU geometry. Consumers, including OWE and any
+shadow consumer, apply the supplied transform once without extra artistic yaw.
+No shadow pass or historical shadow migration is provided.
+
+At completion Diagonal explicitly selects diagonal idle, even if native phase
+still says walk. That token preserves the orientation at rest. Diagonal clears
+it on new directional commands, cancellation, option changes and context
+reacquisition. Engine token validity also handles map/body replacement, Action,
+disable/unload and F5. OWC stores no orientation history, so a retired or hidden
+token cannot leave a cached diagonal on a replacement body.
+
+Enable Diagonal's **Sprites diagonaux** option (default OFF) to obtain all eight
+orientations. With it OFF, or without Diagonal, the native cardinal pose remains
+the only supported orientation source. There is no general public persistent
+8dir actor-facing API here. Diagonal currently authors only ordinary on-foot
+Red Player. Registered NPCs remain cardinal; no diagonal NPC support is claimed.
+The core has no dependency on OWE or Diagonal and works without either.
+
+Sword uses foreground appearance ownership, cardinal attack directions and
+fixed visual facing for HOLD; foreground always wins over locomotion in native
+Player policy. Its DRAW/SWING/SPIN overrides and even foreground `SPRITE_RED`
+HOLD remain `unsupported/special_appearance` in this native API, as before.
+OWC never substitutes the hidden diagonal for an unsupported attack. After
+foreground release, only a still-eligible locomotion token may reappear;
+Action may already have retired it, so a new accepted step may be needed.
+No Sword pose, attack direction, or complete native Sword integration is added.
+An OWE actor diagnostic fallback can therefore still appear during Sword.
+
+**Public API v1 is unchanged:** no new argument, field, export or mandatory
+dependency. Historical adapters and `historical_integrations` default OFF are
+unchanged; their graphical compatibility is not validated here.
 
 Palette resolution uses native PaletteFX, the existing version resolvers and
 `TileRenderer.recolorSample`, without a renderer dependency:
@@ -271,6 +336,97 @@ policy needs no history and gives the same transform for the same observed
 native fields and time, even when called repeatedly.
 
 ## Statuses and diagnostics
+
+### Native Ecosystem representation (OWC-T046)
+
+The same API v1 resolves NPCs whose exact `actor.def.owner` is
+`porygonal_ecosystem`, without enabling historical integrations. Other mod-owned
+NPCs retain their unsupported policy. No extra consumer argument or export is needed.
+
+| Species | Registered poses |
+| --- | --- |
+| Rattata, Nidoran male, Nidoran female | idle, walk, lay |
+| Pidgey, Spearow | idle, walk, flyA, flyB |
+
+These are the existing five species and 17 Lua meshes, loaded by the existing
+allowlisted mesh loader, with the shared `assets/grayscale_palette.png`.
+Flight references use the tracked lowercase `flya.lua` / `flyb.lua` filenames.
+No mesh, texture, PAK, calibration, gameplay state or locomotion is changed.
+
+After a single native pose observation, `ecosystemReplacementFor` calls
+`creatureVisualData(actor.mapId, actor.id, actor)` on the currently available
+Ecosystem export. The observed body itself is mandatory on this path. Ecosystem
+validates the current population, body lease, pending construction, ownership,
+map and exact body identity. OWC also checks returned map/ID and generation
+identity, exact observed sprite, source-map provenance and finite colors.
+Name, ID or sprite alone never establishes a creature's identity. A failed
+Ecosystem request never proceeds to the vanilla registry, even with a vanilla
+sprite ID. The core remains usable for ordinary characters without Ecosystem.
+
+The existing Ecosystem registry selects idle/walk from native phase for ACTIVE
+and visible CAPTURE_OWNED bodies, and lay for compatible terrestrial KO bodies.
+Bird flight requires the actual native flying sheet and walker appearance;
+ACTIVE alone does not imply flight. Perched non-walker birds select idle.
+Pidgey/Spearow KO have no registered lay and return an explicit missing pose.
+Unrecognized bird appearances are refused rather than substituted.
+
+Individual colors and chromatic variants come exclusively from
+`creatureVisualData.colors`, as four dense finite RGB triples in 0..255. They
+go directly to existing `textureDataFor`, independently of Player, vanilla OBJ,
+map colors or display-ramp palette selection. Invalid palettes cannot resolve
+as a gray texture. Identical source/palette combinations share ImageData and
+opaque texture keys; changing only palette never duplicates geometry.
+
+Terrestrial cardinal yaw and gait mirror use the common observed-pose rules.
+Flight retains the registry's particular mirror rule (right-facing mirrored,
+without alternating reflection from gait flip). Only definitions with
+`flight_heading` use a finite nonzero native `directMovement.dx/dy` while
+`actor.moving`: `yaw=math.atan2(dx,dy)`. This replaces cardinal yaw, with no
+interpolation or extra rotation. When the segment stops or is invalid/zero,
+the last valid flight yaw persists; without valid history, native facing wins.
+
+Flight history uses weak exact-body keys and compares creature ID, population
+and body generations, native NPC ID/map, source-map and viewed-map references
+and IDs, sprite/definition and appearance identity. A changed identity/context,
+non-flight appearance or failed/hidden resolution clears it. Runtime retirement
+also clears it. Normal flyA/flyB phase changes preserve it. Missing resolutions
+due to culling do not expire history by frame/time: a returning body revalidates
+the current identity/context before reuse. OWC installs no lifecycle observer;
+transient changes occurring entirely between observations are known only when
+the native identity, generation, appearance or context exposes a change.
+
+Common breathing retains tuning speed 0.70, Y 0.03, XZ 0.02 and the existing
+native movement signal. Idle and compatible KO lay breathe, real motion
+suspends breathing, and the registry disables it during flight. No new clock
+or position-delta motion observation exists.
+
+`nativeOrigin` and `anchorOffset` are unchanged. Native `NPC:pose()` already
+includes `visualElevation*16` in the signed lift; OWC never adds it again.
+The confirmed perched artistic offset remains exactly **-11**, solely in
+`localTransform` translation slot 8 (row-major, column vectors). Composition is
+`T(world) * T(0,-11,0) * RotationY * Breathing`; the offset is never scaled by
+breathing. Perched world Y is `GroundHeightOWE + visualElevation*16 - 11`.
+Ground height, GPU allocation, depth, camera and culling remain consumer work.
+
+Native invisibility/destruction returns hidden without elements before pose,
+Ecosystem query or artistic loading. CAPTURE_OWNED alone never hides a body.
+No Ball, aim, PresentationObject, new shadow or capture gameplay is integrated.
+
+Additional reasons reuse existing public statuses:
+
+| Status | Ecosystem reason |
+| --- | --- |
+| `missing_model` | `ecosystem_species`: unregistered species. |
+| `missing_pose` | `ecosystem_pose`: unavailable pose/appearance, including bird KO; `ecosystem_state`: unsupported creature state. Common `native_pose` validation still applies. |
+| `unsupported` | `ecosystem_body`: invalid/stale/foreign exact body receipt, identity, observed sprite or source map. Other special/native artistic paths retain existing reasons. |
+| `resource_unavailable` | `ecosystem_palette`: invalid individual colors; `ecosystem_unavailable`: absent/unavailable service/export. Existing `asset` / `texture` reasons cover loading/recolor failures. |
+
+Geometry/mirror variants, winding, UV/VertexShade, shared recolors, opaque keys,
+resource ownership and idempotent ResourceOwner retirement use the common CPU
+path. Rotation alone allocates no new geometry. A retired facade still returns
+`error/core_retired` before observing the actor. No mod teardown order is assumed.
+
+### Common statuses
 
 Only `resolved` has `nativeOrigin`, `anchorOffset`, and `elements`. Every other
 status returns `{status=...,reason=...}` with no graphical elements.
@@ -429,7 +585,8 @@ each owner reconstructs its own caches.
 
 Supported: ordinary Player and registered vanilla NPC bodies through the same
 resolver, cardinal idle/walk according to their native sheet and available
-assets, gait mirror, breathing, native visibility and signed lift. The former
+assets, the twelve selected on-foot Red diagonal appearances described above,
+gait mirror, breathing, native visibility and signed lift. The former
 Player-only and Red-only gates are removed. Signatures, result fields, spatial
 conventions, statuses and API version are unchanged; reason strings now describe
 the generalized scope. Consumers supply actual actors to the same function.
@@ -469,11 +626,11 @@ Yellow has the same list except Nurse has a real `nurse_Y_walk`; it adds
 walk. Idle-only native sheets remain supported; a forced walk request is an
 explicit asset failure. No missing assets are created or remapped.
 
-Remaining exclusions: diagonals, special/overridden player states, bike,
+Remaining exclusions: diagonal NPCs, other special/overridden player states, bike,
 Surf, fishing, spinning, hole-sink, ordinary actor composites (independent native Fly is supported above), authored tileset `spe1` figures,
-true-color sheets, multipart cell sheets, explicit `frameOverride`, and mod-owned
-NPC definitions (`actor.def.owner` present, including Ecosystem/TCG paths).
-Unknown observed IDs return `missing_model`; mod-owned actors and recognized
+true-color sheets, multipart cell sheets, explicit `frameOverride`, and other mod-owned
+NPC definitions (`actor.def.owner` present, except the exact Ecosystem path above).
+Unknown observed IDs return `missing_model`; other mod-owned actors and recognized
 special paths return `unsupported`. Hidden actors always take precedence.
 No GPU resource, terrain sampling, camera, gameplay or adapter is supplied.
 The optional Fly method supplies only the CPU composite described above.
@@ -500,3 +657,28 @@ Player and NPC in Red, Blue and Yellow; Yellow map colors
 are supplied native-shaped fixtures, not a ROM-imported map validation.
 This is not a live F5, GPU, in-game or cross-renderer visual validation.
 Those checks, including final consumer calibration, remain human integration work.
+
+OWC-T046 extends this same runner with all 17 real Ecosystem Lua meshes and the
+real PNG pixels, native NPC.pose/walkPhase, registry pose/mirror rules, palette
+sharing, breathing, flight heading/stop/history invalidation, culling gaps,
+visibility, capture-owned bodies, signed elevation and -11 perch calibration.
+The actual OWE `worldTransform` function is read in isolation to verify matrix
+composition with a simulated terrain sampler. Ecosystem service responses and
+exact-body rejection, population/body reconstruction and input bodies are
+simulated; the upstream population/lease implementation was inspected, not
+executed by this replay. Existing native loader/sandbox and ResourceOwner checks
+remain. No live OWE rendering, GPU, game, real F5 or visual acceptance is claimed.
+
+The same targeted runner also loads the current sibling
+`../porygonal_diagonal/main.lua` (DIA-T007 v1.1) with simulated public world,
+camera and appearance services. Real native Player pose, OWC registry, PAK
+and PNG processing are retained. It exercises all twelve diagonal IDs without
+sprite definition IDs, explicit phases against differing native clocks,
+matrix/mirror/resource sharing, one-button diagonal and two-button cardinal
+intentions, no installed pose on refusal, idle persistence across camera
+changes, foreground Sword-shaped overrides, native suspension, invalid sheets,
+exact sprite matching, option disable, cancellation and map reacquisition.
+Notifications and handle retirement in this replay are simulated; it does not
+validate actual movement execution, real Sword gameplay, live F5, GPU shadows
+or locomotion feeling. Without the sibling checkout this test is unavailable;
+the production core does not require it.

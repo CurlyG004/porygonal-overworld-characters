@@ -27,14 +27,14 @@ local meshes = {
     PIDGEY = {
         idle = "assets/pkmn_016_pidgey_idle.lua",
         walk = "assets/pkmn_016_pidgey_walk.lua",
-        flyA = "assets/pkmn_016_pidgey_flyA.lua",
-        flyB = "assets/pkmn_016_pidgey_flyB.lua"
+        flyA = "assets/pkmn_016_pidgey_flya.lua",
+        flyB = "assets/pkmn_016_pidgey_flyb.lua"
     },
     SPEAROW = {
         idle = "assets/pkmn_021_spearow_idle.lua",
         walk = "assets/pkmn_021_spearow_walk.lua",
-        flyA = "assets/pkmn_021_spearow_flyA.lua",
-        flyB = "assets/pkmn_021_spearow_flyB.lua"
+        flyA = "assets/pkmn_021_spearow_flya.lua",
+        flyB = "assets/pkmn_021_spearow_flyb.lua"
     }
 }
 local birdImages = {
@@ -126,7 +126,7 @@ end
 function Registry.lookup(visual, phase, mirror, facing, spriteDef, groundShadow)
     if type(visual) ~= "table" then return nil end
     local poses = meshes[visual.species]
-    if not poses then return nil end
+    if not poses then return nil, "ecosystem_species" end
     local pose, castShadow, flightHeading, offsetY
     local bird = birdImages[visual.species]
     if visual.state == "KO" then
@@ -138,7 +138,7 @@ function Registry.lookup(visual, phase, mirror, facing, spriteDef, groundShadow)
         if bird then
             -- Creature.state stays ACTIVE throughout Bird locomotion. Use the
             -- actual native appearance, including TAKEOFF/LANDING/RECOVERING.
-            if type(spriteDef) ~= "table" then return nil end
+            if type(spriteDef) ~= "table" then return nil, "ecosystem_pose" end
             if matchesImage(spriteDef.image, bird.flying) and spriteDef.walker == true then
                 pose = phase == 1 and "flyB" or "flyA"
                 mirror = facing == "right"
@@ -151,13 +151,13 @@ function Registry.lookup(visual, phase, mirror, facing, spriteDef, groundShadow)
                     offsetY = birdPerchedOffsetY
                 end
             else
-                return nil
+                return nil, "ecosystem_pose"
             end
         end
     else
-        return nil
+        return nil, "ecosystem_state"
     end
-    if not poses[pose] then return nil end
+    if not poses[pose] then return nil, "ecosystem_pose" end
     return {
         asset = {
             mesh = poses[pose],

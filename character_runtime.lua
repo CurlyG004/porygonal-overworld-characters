@@ -768,6 +768,7 @@ assert(
     local recolorCache = {}
     local ownedImages = {}
     local retired = false
+    local flightHistory = setmetatable({}, {__mode = "k"})
 
     local function ownImage(data)
         ownedImages[data] = true
@@ -785,6 +786,7 @@ assert(
         assetCache = {}
         textureCache = {}
         recolorCache = {}
+        flightHistory = setmetatable({}, {__mode = "k"})
         packageState.bytes, packageState.index = nil, nil
     end
 
@@ -833,26 +835,44 @@ assert(
     local function ecosystemReplacementFor(npc, phase, mirror, facing, observedSprite)
         if not npc or type(npc.mapId) ~= "string" or type(npc.id) ~= "string"
             or not npc.def or npc.def.owner ~= "porygonal_ecosystem"
-            or type(mod.find) ~= "function" then return nil end
+            then return nil, nil, "ecosystem_body" end
+        if type(mod.find) ~= "function" then
+            return nil, nil, "ecosystem_unavailable"
+        end
         local ok, ecosystem = pcall(mod.find, "porygonal_ecosystem")
         local query = ok and ecosystem and ecosystem.exports
             and ecosystem.exports.creatureVisualData
-        if type(query) ~= "function" then return nil end
+        if type(query) ~= "function" then return nil, nil, "ecosystem_unavailable" end
         local valid, visual = pcall(query, npc.mapId, npc.id, npc)
-        if not valid or type(visual) ~= "table"
+        if not valid then return nil, nil, "ecosystem_unavailable" end
+        if type(visual) ~= "table"
             or visual.mapId ~= npc.mapId or visual.npcId ~= npc.id
-            or type(visual.colors) ~= "table" then return nil end
+            or type(visual.creatureId) ~= "string"
+            or not finite(visual.populationGeneration)
+            or not finite(visual.bodyGeneration) then
+            return nil, nil, "ecosystem_body"
+        end
+        if not denseArray(visual.colors) or #visual.colors ~= 4 then
+            return nil, nil, "ecosystem_palette"
+        end
         for i = 1, 4 do
             local color = visual.colors[i]
-            if type(color) ~= "table" then return nil end
+            if not denseArray(color) or #color ~= 3 then
+                return nil, nil, "ecosystem_palette"
+            end
             for j = 1, 3 do
-                if not finite(color[j]) or color[j] < 0 or color[j] > 255 then return nil end
+                if not finite(color[j]) or color[j] < 0 or color[j] > 255 then
+                    return nil, nil, "ecosystem_palette"
+                end
             end
         end
-        if observedSprite and npc.sprite ~= observedSprite then return nil end
+        if observedSprite and npc.sprite ~= observedSprite then
+            return nil, nil, "ecosystem_body"
+        end
         local sprite = observedSprite or npc.sprite
-        return EcosystemRegistry.lookup(visual, phase, mirror, facing,
-            sprite and sprite.def, npc.groundShadow), visual.colors
+        local replacement, reason = EcosystemRegistry.lookup(visual, phase, mirror, facing,
+            sprite and sprite.def, npc.groundShadow)
+        return replacement, visual.colors, reason, visual
     end
 
     local function captureBallReplacementFor(mapId, presentationId, observed)
@@ -1506,7 +1526,9 @@ end
         local geometryKeys, textureKeys = {}, {}
         local nextGeometry, nextTexture = 0, 0
         local yaw = {down = 0, right = math.pi / 2,
-                     up = math.pi, left = -math.pi / 2}
+                     up = math.pi, left = -math.pi / 2,
+                     SE = math.pi / 4, NE = 3 * math.pi / 4,
+                     NW = -3 * math.pi / 4, SW = -math.pi / 4}
 
         local function result(status, reason)
             return {status = status, reason = reason}
@@ -1531,6 +1553,8 @@ end
             end
             local state = context.state
             local isPlayer = actor == state.player
+            local isEcosystem = not isPlayer and actor.def
+                and actor.def.owner == "porygonal_ecosystem"
             -- Gameplay visibility only; camera/OAM culling belongs to consumers.
             if actor.visible == false or actor.destroyed
                 or (isPlayer and (state.playerHidden or state.flyAnim or state.flyArrive)) then
@@ -1545,26 +1569,60 @@ end
                 or type(flip) ~= "boolean" then
                 return result("error", "invalid_pose")
             end
-            if not yaw[facing] then return result("unsupported", "non_cardinal") end
+            -- Native pose facing remains cardinal. Diagonal orientation comes
+            -- only from the exact override selected by native appearance policy.
+            if facing ~= "down" and facing ~= "up" and facing ~= "left" and facing ~= "right" then
+                return result("unsupported", "non_cardinal")
+            end
             local id, frame, mirror = getSpritePose(sprite, facing, phase, flip)
+            local overridden, token
+            if isPlayer and type(actor.hasAppearanceOverride) == "function" then
+                overridden, token = actor:hasAppearanceOverride()
+            end
+            local diagonal
+            if overridden and token and token.sprite == sprite then
+                diagonal = Registry.lookupDiagonalAppearance(token.spriteId)
+            end
             if isPlayer and (actor.surfing or actor.onBike or actor.fishing or actor.spinning
-                or actor.holeSink or sprite ~= actor.sprite
-                or (type(actor.hasAppearanceOverride) == "function" and actor:hasAppearanceOverride())) then
+                or actor.holeSink or (not diagonal and (sprite ~= actor.sprite or overridden))) then
                 return result("unsupported", "special_appearance")
             end
-            if actor.frameOverride ~= nil or sprite.cellFrames
-                or (not isPlayer and actor.def and actor.def.owner ~= nil) then
+            if actor.frameOverride ~= nil or (sprite.cellFrames and not diagonal)
+                or (not isPlayer and actor.def and actor.def.owner ~= nil and not isEcosystem) then
                 return result("unsupported", "special_appearance")
             end
-            if not Registry.characters[id] then return result("missing_model", "unassigned_identity") end
+            if not isEcosystem and not diagonal and not Registry.characters[id] then
+                return result("missing_model", "unassigned_identity")
+            end
             if sprite.def.trueColor then return result("unsupported", "true_color") end
             local frames = sprite.def.frames or 1
             if (frames ~= 1 and frames ~= 3 and frames ~= 6)
                 or (sprite.def.walker and frames ~= 6)
+                or (diagonal and (frames ~= 1 or sprite.def.walker))
                 or (phase ~= 0 and phase ~= 1) then
                 return result("missing_pose", "native_pose")
             end
-            local replacement = Registry.lookup(id, frame, mirror, facing, {isPlayer = isPlayer})
+            -- The explicit diagonal phase and mirror replace native gait;
+            -- neither the native phase nor flip alternates its feet again.
+            local replacement, ecosystemColors, visual
+            if isEcosystem then
+                local reason
+                replacement, ecosystemColors, reason, visual =
+                    ecosystemReplacementFor(actor, phase, mirror, facing, sprite)
+                if not replacement then
+                    local status = reason == "ecosystem_species" and "missing_model"
+                        or (reason == "ecosystem_pose" or reason == "ecosystem_state") and "missing_pose"
+                        or (reason == "ecosystem_palette" or reason == "ecosystem_unavailable")
+                            and "resource_unavailable" or "unsupported"
+                    return result(status, reason)
+                end
+                local source = context.sourceMap or state.map
+                if source and source.id ~= visual.mapId then
+                    return result("unsupported", "ecosystem_body")
+                end
+            else
+                replacement = diagonal or Registry.lookup(id, frame, mirror, facing, {isPlayer = isPlayer})
+            end
             if not replacement then return result("missing_pose", "registry_pose") end
             if replacement.type or not replacement.asset then
                 return result("unsupported", "artistic_path")
@@ -1573,6 +1631,41 @@ end
             facing = replacement.facing or facing
             mirror = replacement.mirror
             if not yaw[facing] then return result("unsupported", "artistic_path") end
+            local angle = yaw[facing]
+            if isEcosystem and replacement.flight_heading then
+                local source, view = context.sourceMap or state.map, state.map
+                local previous = flightHistory[actor]
+                local appearance = sprite.def
+                local motion = {creatureId = visual.creatureId,
+                    populationGeneration = visual.populationGeneration,
+                    bodyGeneration = visual.bodyGeneration, mapId = visual.mapId,
+                    npcId = visual.npcId, source = source, sourceId = source and source.id,
+                    view = view, viewId = view and view.id, sprite = sprite,
+                    appearance = appearance, image = appearance.image,
+                    appearanceId = actor.appearance, walker = appearance.walker,
+                    frames = appearance.frames}
+                if previous then
+                    local matches = true
+                    for key, value in pairs(motion) do
+                        if previous[key] ~= value then matches = false; break end
+                    end
+                    -- Optional fields can disappear as well as change.
+                    if previous.appearanceId ~= motion.appearanceId
+                        or previous.source ~= source or previous.view ~= view
+                        or previous.sourceId ~= motion.sourceId or previous.viewId ~= motion.viewId
+                        then matches = false end
+                    if matches then motion.angle = previous.angle end
+                end
+                local segment = actor.directMovement
+                if actor.moving and type(segment) == "table" and finite(segment.dx)
+                    and finite(segment.dy) and (segment.dx ~= 0 or segment.dy ~= 0) then
+                    motion.angle = math.atan2(segment.dx, segment.dy)
+                end
+                angle = motion.angle or angle
+                flightHistory[actor] = motion
+            else
+                flightHistory[actor] = nil
+            end
 
             local function nativeColors()
                 if PaletteFX.customRamp then
@@ -1586,7 +1679,9 @@ end
                     return PaletteFX.effectiveColors(context.mapColors)
                 end
             end
-            local paletteOK, colors = pcall(nativeColors)
+            local paletteOK, colors
+            if isEcosystem then paletteOK, colors = true, ecosystemColors
+            else paletteOK, colors = pcall(nativeColors) end
             if not paletteOK or not validColors(colors) then
                 return result("resource_unavailable", "native_palette")
             end
@@ -1628,7 +1723,7 @@ end
                 sz = sx
             end
             -- Ordinary authored geometry is already at scale 1 with its own pivot.
-            local c, s = math.cos(yaw[facing]), math.sin(yaw[facing])
+            local c, s = math.cos(angle), math.sin(angle)
             return {
                 status = "resolved",
                 nativeOrigin = {x = px, z = actor.py, lift = actor.py - posedY},
@@ -1636,7 +1731,7 @@ end
                 elements = {{
                     geometry = {key = geometryKeys[vertices], vertices = vertices, indices = indices},
                     texture = {key = textureKeys[imageData], imageData = imageData},
-                    localTransform = {c*sx, 0, s*sz, 0, 0, sy, 0, 0,
+                    localTransform = {c*sx, 0, s*sz, 0, 0, sy, 0, replacement.offsetY or 0,
                                       -s*sx, 0, c*sz, 0, 0, 0, 0, 1}
                 }}
             }
@@ -1839,6 +1934,9 @@ end
         charactersAPI = {apiVersion = 1, resolveCharacter = function(actor, context)
             if retired then return result("error", "core_retired") end
             local ok, value = pcall(resolve, actor, context)
+            if type(actor) == "table" and (not ok or value.status ~= "resolved") then
+                flightHistory[actor] = nil
+            end
             if not ok then return result("error", "resolution_failed") end
             return value
         end, resolveMounted = function(context, request)

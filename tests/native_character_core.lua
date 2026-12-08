@@ -139,6 +139,161 @@ for _,pose in ipairs({"idle","walk"}) do
             and a.indices[i+2]==c.indices[i+1],"mirror winding corrected")
     end
 end
+-- Replay the actual DIA-T007 entry with simulated public world services.
+-- Native Player.pose and the real OWC registry/PAK remain in use. These are
+-- presentation-contract checks, not movement physics or gameplay feeling.
+do
+    local definitions, events = {}, {}
+    local provider, observer, current
+    local enabled, sector = true, 1 -- camera NE
+    local movement = {stepState=function() return current end,release=function() end}
+    local function appearance(id)
+        local t={spriteId=id,sprite={def=definitions[id] or {id=id,frames=6,walker=true},
+            cellFrames=definitions[id] and {},seed="player"}}
+        function t:isActive() return not self.released end
+        function t:allowsLocomotionPose() return not actor.inputLocked end
+        function t:release() self.released=true end
+        function t:setAppearance(nextId)
+            self.spriteId=nextId
+            self.sprite={def=assert(definitions[nextId]),cellFrames={},seed="player"}
+            return true
+        end
+        return t
+    end
+    local diagonalMod={events={on=function(_,name,fn) events[name]=fn end},
+        options={define=function() end,get=function() return enabled end},
+        assets={path=function(_,path) return path end},
+        content={sprites={register=function(_,id,def) definitions[id]=def end}},
+        find=function() return {exports={camera={apiVersion=1,getHorizontalBasis=function()
+            return {forward={x=math.sin(sector*math.pi/4),z=-math.cos(sector*math.pi/4)}}
+        end}}} end,
+        world={acquirePlayerMovementIntentProvider=function(_,fn,obs,opts)
+            check(opts.observeAnimation,"Diagonal uses native phase notifications")
+            provider,observer=fn,obs; return movement
+        end,acquirePlayerAppearanceOverride=function(_,id,opts)
+            check(opts.locomotion,"Diagonal uses native locomotion slot")
+            local t=appearance(id); actor.locomotionAppearanceOverride=t; return t
+        end}}
+    assert(loadfile("../porygonal_diagonal/main.lua"))(diagonalMod)
+    events["mods.loaded"]()
+    local function command(d)
+        return provider({directions=d,facing=actor.facing})
+    end
+    local stepId=0
+    local function notify(dx,dy,phase,lifecycle)
+        if lifecycle=="started" then stepId=stepId+1 end
+        current={generation=1,stepId=stepId,mapId=state.map.id,dx=dx,dy=dy,
+            animationPhase=phase,state=lifecycle=="animation" and "started" or lifecycle}
+        local event={}; for k,v in pairs(current) do event[k]=v end
+        event.state=lifecycle; observer(event)
+    end
+    actor.facing="up"; actor.moving=true; actor.animClock=0
+    local intention=command({up=true})
+    check(intention.dx==1 and intention.dy==-1,"one key requests world NE")
+    check(resolve(api).elements[1].geometry.key==geometries.idlefalse.key,
+        "refused or turning intention installs no diagonal")
+    for direction,vector in pairs({NE={1,-1},NW={-1,-1},SE={1,1},SW={-1,1}}) do
+        for _,walk in ipairs({"walk1","walk2"}) do
+            command({up=true}) -- withdraw prior pose
+            -- The real Diagonal entry alternates walk1/walk2 on accepted steps.
+            notify(vector[1],vector[2],"walk","started")
+            local token=actor.locomotionAppearanceOverride
+            local actualWalk=token.spriteId:match("_(walk%d)$")
+            check(actualWalk==walk,"explicit alternating step from Diagonal")
+            for _,phase in ipairs({"walk","idle"}) do
+                notify(vector[1],vector[2],phase,"animation")
+                for _,clock in ipairs({0,4,16,20}) do
+                    actor.animClock=clock
+                    local value=resolve(api)
+                    check(value.status=="resolved","exact token ID works without sprite.def.id")
+                    local part=value.elements[1]
+                    local mirror=(vector[1]==1) ~= (phase=="walk" and walk=="walk2")
+                    local geometry=geometries[(phase=="walk" and "walk" or "idle")..tostring(mirror)]
+                    check(part.geometry.vertices==geometry.vertices and part.geometry.key==geometry.key,
+                        "diagonal reuses cardinal asset/mirror without second gait")
+                    check(part.texture.imageData==e.texture.imageData,"diagonal shares native palette texture")
+                    local angle=({NE=3*math.pi/4,NW=-3*math.pi/4,SE=math.pi/4,SW=-math.pi/4})[direction]
+                    local m=part.localTransform
+                    check(near(m[1],math.cos(angle)) and near(m[3],math.sin(angle))
+                        and near(m[9],-math.sin(angle)) and near(m[11],math.cos(angle))
+                        and m[6]==1,"diagonal replaces cardinal yaw in row-major matrix")
+                    check(value.nativeOrigin.x==32 and value.nativeOrigin.z==48
+                        and value.nativeOrigin.lift==0 and value.anchorOffset.z==8,"diagonal anchor/lift unchanged")
+                end
+            end
+            notify(vector[1],vector[2],"walk","completed")
+            actor.moving=false; actor.stepLanded=false
+            check(actor.locomotionAppearanceOverride.spriteId=="PORYGONAL_DIAGONAL_"..direction.."_idle",
+                "completion explicitly selects diagonal idle despite native landing walk")
+            local rest=resolve(api).elements[1]
+            check(rest.localTransform[6]>1,"diagonal idle breath preserved")
+            command({}) -- no movement; rotating camera cannot change standing yaw
+            sector=(sector+1)%8
+            events["mods.loaded"]()
+            local repeated=resolve(api).elements[1]
+            for i=1,16 do check(rest.localTransform[i]==repeated.localTransform[i],"stable idle across passes/camera") end
+            actor.moving=true
+        end
+    end
+    -- Foreground Sword contract takes priority, including HOLD's ordinary Red.
+    local idle=resolve(api).elements[1]
+    local oldColor=context.mapColors[2][1]
+    context.mapColors[2][1]=oldColor-1
+    local recolored=resolve(api).elements[1]
+    check(recolored.texture.key~=idle.texture.key and recolored.geometry.key==idle.geometry.key,
+        "diagonal palette changes preserve geometry")
+    context.mapColors[2][1]=oldColor
+    check(resolve(api).elements[1].texture.imageData==idle.texture.imageData,"diagonal palette cache reused")
+    actor.visible=false
+    local observed=poseCalls
+    local hidden=api.resolveCharacter(actor,context)
+    check(hidden.status=="hidden" and not hidden.elements and poseCalls==observed,
+        "diagonal native visibility precedes pose and resources")
+    actor.visible=nil
+    local retired,retiredOwner=setup("red",false)
+    check(resolve(retired).status=="resolved","independent facade resolves diagonal")
+    retiredOwner:releaseAll(); retiredOwner:releaseAll()
+    observed=poseCalls
+    check(retired.resolveCharacter(actor,context).reason=="core_retired" and poseCalls==observed,
+        "diagonal retirement idempotent and refuses further observation")
+    for _,id in ipairs({"PORYGONAL_SWORD_up_DRAW","PORYGONAL_SWORD_left_SWING_MIDDLE","SPRITE_RED"}) do
+        actor.appearanceOverride=appearance(id); actor.appearanceOverride.visualFacing="left"
+        local value=resolve(api)
+        check(value.status=="unsupported" and value.reason=="special_appearance" and not value.elements,
+            "Sword foreground keeps existing unsupported native path; diagonal cannot override it")
+        actor.appearanceOverride=nil
+        check(resolve(api).status=="resolved","eligible locomotion restored after foreground")
+    end
+    actor.inputLocked=true; actor.animClock=0
+    check(resolve(api).elements[1].geometry.key==geometries.idlefalse.key,"native suspension hides locomotion")
+    actor.inputLocked=nil
+    local token=actor.locomotionAppearanceOverride
+    local saved=token.sprite
+    token.sprite={def={frames=6,walker=true}}
+    check(resolve(api).status=="missing_pose","recognized invalid diagonal never falls back")
+    token.sprite=saved
+    actor.pose=function(self)
+        poseCalls=poseCalls+1; return self.sprite,self.px,self.py,self.facing,0,false
+    end
+    check(resolve(api).status=="unsupported","active token must match the observed sprite exactly")
+    actor.pose=function(self) poseCalls=poseCalls+1; return nativePose(self) end
+    enabled=false
+    events["mod.options_changed"]({mod="porygonal_diagonal",key="diagonalSprites"})
+    check(resolve(api).elements[1].geometry.key==geometries.idlefalse.key,"disable removes diagonal idle")
+    enabled=true; events["mod.options_changed"]({mod="porygonal_diagonal",key="diagonalSprites"})
+    sector=1; events["mods.loaded"]()
+    intention=command({up=true,right=true})
+    check(intention.dx==1 and intention.dy==0 and intention.facing=="right","two keys request world cardinal E")
+    actor.facing=intention.facing; actor.animClock=4
+    check(resolve(api).elements[1].geometry.key==geometries.walktrue.key,"world cardinal uses native gait")
+    command({up=true}); notify(1,-1,"walk","started"); notify(1,-1,"walk","cancelled")
+    check(resolve(api).elements[1].geometry.key==geometries.walktrue.key,"cancelled step clears diagonal")
+    notify(1,-1,"walk","started")
+    events["map.entered"]()
+    check(resolve(api).elements[1].geometry.key==geometries.walktrue.key,"map reacquisition discards old pose")
+    actor.locomotionAppearanceOverride=nil
+    actor.facing="down"; actor.animClock=0
+end
 actor.moving=false; actor.stepLanded=true
 check(resolve(api).elements[1].localTransform[6]==1,"arrival frame suspends breath")
 actor.stepLanded=false; actor.animClock=0; actor.facing="down"
@@ -358,7 +513,7 @@ npc.sprite={def={id="SPRITE_BLUE",frames=6,walker=true}}
 check(resolveNPC(api,npc).elements[1].geometry.key~=npcBase.elements[1].geometry.key,"active native sprite identity")
 npc.sprite.def.id="MOD_UNKNOWN"; resolveNPC(api,npc,"missing_model")
 npc.sprite.def.id="SPRITE_OAK"; npc.def.owner="porygonal_ecosystem"
-resolveNPC(api,npc,"unsupported"); npc.def.owner=nil
+resolveNPC(api,npc,"resource_unavailable"); npc.def.owner=nil
 npc.frameOverride=0; resolveNPC(api,npc,"unsupported"); npc.frameOverride=nil
 npc.sprite.def.trueColor=true; resolveNPC(api,npc,"unsupported"); npc.sprite.def.trueColor=nil
 npc.sprite.def.frames=7; resolveNPC(api,npc,"missing_pose"); npc.sprite.def.frames=6
@@ -417,6 +572,235 @@ for _,group in ipairs({"redBlue","yellow"}) do
     allOwner:releaseAll()
 end
 GameVersion.set("red")
+-- OWC-T046: real native NPC poses, allowlisted real Lua meshes and PNG recolor.
+-- The Ecosystem query below simulates the exact-body public service; gameplay
+-- population ownership/leases remain Ecosystem's responsibility.
+do
+    local ecoAPI,ecoOwner,ecoReads,ecoMod=setup("red",false)
+    local current, visual, queryCalls
+    local service={exports={creatureVisualData=function(mapId,npcId,observed)
+        queryCalls=(queryCalls or 0)+1
+        if observed~=current or observed.mapId~=mapId or observed.id~=npcId
+            or observed.destroyed or observed.def.owner~="porygonal_ecosystem" then return nil end
+        return visual
+    end}}
+    ecoMod.find=function(id) check(id=="porygonal_ecosystem","exact Ecosystem service"); return service end
+    local colors={{245,230,250},{180,90,160},{80,40,100},{15,10,20}}
+    local birds={PIDGEY="sprites/pidgey",SPEAROW="sprites/pkmn_021_spearow"}
+    local function body(species)
+        local v=npcFor("SPRITE_OAK",6,nil,46)
+        v.def.owner="porygonal_ecosystem"
+        v.sprite.def.image=(birds[species] or "sprites/rattata")..".png"
+        current=v
+        visual={creatureId="creature46",species=species,state="ACTIVE",colors=colors,
+            mapId=v.mapId,npcId=v.id,populationGeneration=1,bodyGeneration=1}
+        return v
+    end
+    local function pose(v, want, reason)
+        local value=resolveNPC(ecoAPI,v,want)
+        if reason then check(value.reason==reason,"Ecosystem diagnostic: "..tostring(value.reason)) end
+        return value
+    end
+    local count=0
+    local registry=loadLocal("ecosystem_registry.lua")
+    for _,species in ipairs({"RATTATA","NIDORAN_M","NIDORAN_F","PIDGEY","SPEAROW"}) do
+        local v=body(species)
+        local poses=birds[species] and {"idle","walk","flyA","flyB"} or {"idle","walk","lay"}
+        for _,name in ipairs(poses) do
+            visual.state=name=="lay" and "KO" or "ACTIVE"
+            v.sprite.def.image=(birds[species] or "sprites/rattata")
+                ..((name=="flyA" or name=="flyB") and "_fly.png" or ".png")
+            v.moving=true; v.animClock=(name=="walk" or name=="flyB") and 4 or 0
+            local value=pose(v)
+            local part=value.elements[1]
+            local replacement=registry.lookup(visual,v.animClock==4 and 1 or 0,false,"down",v.sprite.def)
+            local real=loadLocal(replacement.asset.mesh)
+            check(#part.geometry.vertices==#real.vertices and #part.geometry.indices==#real.indices,
+                species.."/"..name.." real mesh sizes")
+            for i,vertex in ipairs(real.vertices) do
+                for j=1,6 do check(part.geometry.vertices[i][j]==vertex[j],"real Lua vertex/UV/shade") end
+            end
+            for i,index in ipairs(real.indices) do check(part.geometry.indices[i]==index,"real Lua winding") end
+            check(ecoReads[replacement.asset.mesh]==1,"mesh loaded once through existing local loader")
+            pixelsEqual(part.texture.imageData,colors)
+            check(part.localTransform[6]==1,"movement/flight suppress breathing")
+            count=count+1
+        end
+        if birds[species] then
+            visual.state="KO"; pose(v,"missing_pose","ecosystem_pose")
+        end
+    end
+    check(count==17,"five species and seventeen real Lua models")
+    local v=body("RATTATA")
+    local base=pose(v).elements[1]
+    check(base.localTransform[6]>1,"Ecosystem idle breathing")
+    visual.state="KO"
+    check(pose(v).elements[1].localTransform[6]>1,"terrestrial KO lay breathing")
+    visual.state="CAPTURE_OWNED"
+    check(pose(v).elements[1].geometry.key==base.geometry.key,"visible capture retains body")
+    visual.state="ACTIVE"
+    for _,facing in ipairs({"down","right","up","left"}) do
+        v.facing=facing; v.moving=true
+        for _,clock in ipairs({0,4,16,20}) do
+            v.animClock=clock
+            local part=pose(v).elements[1]
+            local mirrored=(facing=="right") ~= (clock==20)
+            local name=(clock==4 or clock==20) and "walk" or "idle"
+            local source=loadLocal("assets/pkmn_019_rattata_"..name..".lua")
+            check(part.geometry.vertices[1][1]==source.vertices[1][1]*(mirrored and -1 or 1),
+                "Ecosystem native gait mirror")
+            if mirrored then check(part.geometry.indices[2]==source.indices[3],"Ecosystem mirror winding") end
+            local angle=({down=0,right=math.pi/2,up=math.pi,left=-math.pi/2})[facing]
+            check(near(part.localTransform[1],math.cos(angle))
+                and near(part.localTransform[3],math.sin(angle)),"terrestrial cardinal orientation")
+        end
+    end
+    v.facing="down"; v.moving=false; v.animClock=0
+    local second=body("RATTATA")
+    check(pose(second).elements[1].geometry.vertices==base.geometry.vertices,"individuals share geometry")
+    check(pose(second).elements[1].texture.imageData==base.texture.imageData,"individuals share recolor")
+    local alternate={{250,240,100},{180,150,50},{90,80,30},{20,15,0}}
+    visual.colors=alternate
+    local changed=pose(second).elements[1]
+    pixelsEqual(changed.texture.imageData,alternate)
+    check(changed.geometry.key==base.geometry.key and changed.texture.key~=base.texture.key,
+        "individual chromatic palette does not duplicate geometry")
+    visual.colors=colors
+    check(pose(second).elements[1].texture.key==base.texture.key,"opaque recolor key reused")
+    local oldColors=visual.colors
+    for _,invalid in ipairs({{},{{1,2,3}},{{0/0,2,3},{4,5,6},{7,8,9},{10,11,12}},
+        {{256,2,3},{4,5,6},{7,8,9},{10,11,12}}}) do
+        visual.colors=invalid; pose(second,"resource_unavailable","ecosystem_palette")
+    end
+    visual.colors=oldColors
+    visual.species="ZUBAT"; pose(second,"missing_model","ecosystem_species")
+    visual.species="RATTATA"; visual.state="UNKNOWN"; pose(second,"missing_pose","ecosystem_state")
+    visual.state="ACTIVE"
+    pose(v,"unsupported","ecosystem_body") -- old body, same ID
+    local foreign=npcFor("SPRITE_OAK",6); foreign.def.owner="another_mod"
+    pose(foreign,"unsupported","special_appearance")
+    second.frameOverride=0; pose(second,"unsupported","special_appearance"); second.frameOverride=nil
+    local nativePose=second.pose
+    second.pose=function(self)
+        poseCalls=poseCalls+1
+        return v.sprite,self.px,self.py,"down",0,false
+    end
+    pose(second,"unsupported","ecosystem_body"); second.pose=nativePose
+    visual.mapId="OTHER"; pose(second,"unsupported","ecosystem_body"); visual.mapId="TEST"
+    service.exports.creatureVisualData=function() error("unavailable simulation") end
+    pose(second,"resource_unavailable","ecosystem_unavailable")
+    service=nil; pose(second,"resource_unavailable","ecosystem_unavailable")
+    ecoOwner:releaseAll(); ecoOwner:releaseAll()
+    ecoAPI,ecoOwner,ecoReads,ecoMod=setup("red",false)
+    service={exports={creatureVisualData=function(_,_,observed) return observed==current and visual or nil end}}
+    ecoMod.find=function() return service end
+    v=body("PIDGEY")
+    local ground=v.sprite
+    local flight={def={id="ECO_PID_FLY",frames=6,walker=true,image="sprites/pidgey_fly.png"}}
+    v.sprite=flight; v.appearance="ECO_PID_FLY"
+    local function heading(dx,dy)
+        v.moving=true; v.directMovement={dx=dx,dy=dy}
+        return pose(v).elements[1]
+    end
+    local function angle(part,want,label)
+        local m=part.localTransform
+        check(near(m[1],math.cos(want)) and near(m[3],math.sin(want))
+            and near(m[9],-math.sin(want)) and near(m[11],math.cos(want)),label)
+    end
+    v.facing="left"
+    local first=heading(1,1)
+    angle(first,math.pi/4,"oblique flight replaces native cardinal yaw")
+    for _,vector in ipairs({{0,1},{1,0},{0,-1},{-1,0},{-2,1},{1e-20,0}}) do
+        angle(heading(unpack(vector)),math.atan2(vector[1],vector[2]),"finite nonzero segment yaw")
+    end
+    for _,clock in ipairs({0,4,16,20}) do
+        v.animClock=clock; v.facing="right"
+        local part=heading(1,-1)
+        local def=registry.lookup(visual,clock%16==4 and 1 or 0,false,"right",flight.def)
+        local real=loadLocal(def.asset.mesh)
+        check(part.geometry.vertices[1][1]==-real.vertices[1][1],"flight special mirror independent of gait flip")
+        angle(part,3*math.pi/4,"flyA/flyB preserves flight heading")
+    end
+    v.animClock=0; v.facing="down"
+    heading(1,1); v.moving=false -- native segment can remain present after stop
+    angle(pose(v).elements[1],math.pi/4,"stopped native segment preserves last yaw")
+    -- Standalone phase observations while stopped must preserve memory too.
+    local flightPose=v.pose
+    for _,phase in ipairs({1,0,1}) do
+        v.pose=function(self)
+            poseCalls=poseCalls+1
+            return self.sprite,self.px,self.py,self.facing,phase,false
+        end
+        angle(pose(v).elements[1],math.pi/4,"stopped flyA/flyB retains last yaw")
+    end
+    v.pose=flightPose
+    context.time=context.time+100 -- culling gap: no resolution is not destruction
+    angle(pose(v).elements[1],math.pi/4,"yaw retained across unobserved frames")
+    for _,segment in ipairs({{dx=0,dy=0},{dx=0/0,dy=1},{dx=math.huge,dy=1}}) do
+        v.moving=true; v.directMovement=segment
+        angle(pose(v).elements[1],math.pi/4,"invalid or zero segment retains valid yaw")
+    end
+    v.moving=false
+    local function invalidate(change,restore,label)
+        heading(1,1); v.moving=false; change()
+        angle(pose(v).elements[1],0,label); if restore then restore() end
+    end
+    invalidate(function() visual.creatureId="replacement" end,nil,"creature identity invalidates yaw")
+    invalidate(function() visual.populationGeneration=2 end,nil,"population generation invalidates yaw")
+    invalidate(function() visual.bodyGeneration=2 end,nil,"body generation invalidates yaw")
+    invalidate(function() context.sourceMap={id="TEST"} end,
+        function() context.sourceMap=nil end,"source map instance invalidates yaw")
+    invalidate(function() state.map={id="VIEW2"}; context.sourceMap={id="TEST"} end,
+        function() state.map={id="TEST"}; context.sourceMap=nil end,"view map invalidates yaw")
+    invalidate(function() v.appearance="REPLACED" end,nil,"native appearance identity invalidates yaw")
+    invalidate(function() v.sprite={def=flight.def} end,
+        function() v.sprite=flight end,"native sprite instance invalidates yaw")
+    heading(1,1); v.moving=false
+    v.visible=false; local observations=poseCalls; local queries=queryCalls
+    local hidden=ecoAPI.resolveCharacter(v,context)
+    check(hidden.status=="hidden" and not hidden.elements and poseCalls==observations,
+        "hidden before pose and artistic loading")
+    check(queryCalls==queries,"hidden before Ecosystem query")
+    v.visible=true; angle(pose(v).elements[1],0,"hidden invalidates yaw")
+    heading(1,1); v.moving=false; v.destroyed=true
+    check(ecoAPI.resolveCharacter(v,context).status=="hidden","destroyed body hidden")
+    v.destroyed=nil; angle(pose(v).elements[1],0,"destruction invalidates yaw")
+    heading(1,1); v.moving=false; current=nil
+    pose(v,"unsupported","ecosystem_body"); current=v
+    angle(pose(v).elements[1],0,"invalid current-body receipt clears yaw")
+    heading(1,1); local old=v; v=body("PIDGEY"); v.sprite=flight
+    angle(pose(v).elements[1],0,"new body with reused ID never inherits yaw")
+    pose(old,"unsupported","ecosystem_body")
+    v.sprite=ground; v.sprite.def.walker=false; v.sprite.def.frames=3
+    v.visualElevation=2.5
+    local perched=pose(v)
+    check(perched.nativeOrigin.lift==40 and perched.anchorOffset.y==0,"native elevation applied once")
+    check(perched.elements[1].localTransform[8]==-11
+        and perched.elements[1].localTransform[6]>1,"perch translation -11 outside breathing scale")
+    context.time=context.time+0.3
+    check(pose(v).elements[1].localTransform[8]==-11,"perch offset independent of breathing/time")
+    local renderer=loadLocal("../porygonal-overworld-environment/environment/character_renderer.lua")
+    local world=renderer.worldTransform(perched,perched.elements[1].localTransform,
+        {sample=function() return 7 end})
+    check(world[8]==7+40-11 and world[13]==0 and world[14]==0 and world[15]==0 and world[16]==1,
+        "real OWE matrix composition: GroundHeight + native lift -11, affine last row")
+    v.sprite=flight; angle(pose(v).elements[1],0,"ground appearance invalidates flight memory")
+    ecoOwner:releaseAll(); ecoOwner:releaseAll()
+    local observations=poseCalls
+    local retired=ecoAPI.resolveCharacter(v,context)
+    check(retired.status=="error" and retired.reason=="core_retired" and observations==poseCalls,
+        "Ecosystem retirement idempotent before observation")
+    ecoAPI,ecoOwner,ecoReads,ecoMod=setup("red",false)
+    ecoMod.find=function() return service end
+    local originalRead=ecoMod.read
+    ecoMod.read=function(self,path)
+        if path=="assets/pkmn_019_rattata_idle.lua" then return nil end
+        return originalRead(self,path)
+    end
+    v=body("RATTATA"); pose(v,"resource_unavailable","asset")
+    ecoOwner:releaseAll()
+end
+
 owner:releaseAll(); owner:releaseAll()
 n=poseCalls
 local old=api.resolveCharacter(actor,context)
