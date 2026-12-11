@@ -1583,15 +1583,20 @@ end
             if overridden and token and token.sprite == sprite then
                 diagonal = Registry.lookupDiagonalAppearance(token.spriteId)
             end
-            if isPlayer and (actor.surfing or actor.onBike or actor.fishing or actor.spinning
-                or actor.holeSink or (not diagonal and (sprite ~= actor.sprite or overridden))) then
+            -- Special native bodies use the same registry as the adapters.
+            -- Selected appearance overrides still retain their existing priority.
+            local special = isPlayer and not overridden
+                and (actor.surfing or actor.onBike or actor.fishing)
+            if isPlayer and (actor.spinning or actor.holeSink
+                or ((actor.surfing or actor.onBike or actor.fishing) and not special)
+                or (not diagonal and (overridden or (sprite ~= actor.sprite and not special)))) then
                 return result("unsupported", "special_appearance")
             end
             if actor.frameOverride ~= nil or (sprite.cellFrames and not diagonal)
                 or (not isPlayer and actor.def and actor.def.owner ~= nil and not isEcosystem) then
                 return result("unsupported", "special_appearance")
             end
-            if not isEcosystem and not diagonal and not Registry.characters[id] then
+            if not isEcosystem and not diagonal and not special and not Registry.characters[id] then
                 return result("missing_model", "unassigned_identity")
             end
             if sprite.def.trueColor then return result("unsupported", "true_color") end
@@ -1621,10 +1626,22 @@ end
                     return result("unsupported", "ecosystem_body")
                 end
             else
-                replacement = diagonal or Registry.lookup(id, frame, mirror, facing, {isPlayer = isPlayer})
+                replacement = diagonal or Registry.lookup(id, frame, mirror, facing, {
+                    isPlayer = isPlayer, fishing = isPlayer and actor.fishing,
+                    spriteDef = sprite.def, spriteImage = sprite.def.image
+                })
             end
             if not replacement then return result("missing_pose", "registry_pose") end
-            if replacement.type or not replacement.asset then
+            local composite = special and not actor.fishing and actor.surfing
+                and replacement.type == "composite"
+            local singleSpecial = special and ((actor.fishing and replacement.type == "fishing")
+                or (not actor.fishing and actor.onBike and replacement.type == "bike"))
+            if special and not composite and not singleSpecial then
+                return result("unsupported", "special_appearance")
+            end
+            if (replacement.type and not composite and not singleSpecial)
+                or (not composite and not replacement.asset)
+                or (composite and (type(replacement.parts) ~= "table" or #replacement.parts ~= 2)) then
                 return result("unsupported", "artistic_path")
             end
             -- Registry static definitions fix facing and disable reflection.
@@ -1685,27 +1702,12 @@ end
             if not paletteOK or not validColors(colors) then
                 return result("resource_unavailable", "native_palette")
             end
-            local assetOK, asset = pcall(loadAsset, replacement.asset)
-            if not assetOK or not asset then return result("resource_unavailable", "asset") end
-            local textureOK, imageData = pcall(textureDataFor, asset, sprite, colors)
-            if not textureOK or not imageData then return result("resource_unavailable", "texture") end
-            local vertices = mirror and asset.mirroredVertices or asset.vertices
-            local indices = mirror and asset.mirroredIndices or asset.indices
-            if not geometryKeys[vertices] then
-                nextGeometry = nextGeometry + 1
-                geometryKeys[vertices] = "g" .. nextGeometry
-            end
-            if not textureKeys[imageData] then
-                nextTexture = nextTexture + 1
-                textureKeys[imageData] = "t" .. nextTexture
-            end
-
             local sx, sy, sz = 1, 1, 1
             local cfg = Registry.idle_animation or {}
             -- Player alone exposes stepLanded. NPC marching animates in place.
             -- No position history: repeat resolutions cannot advance animation.
             local moving = actor.moving and (isPlayer or not actor.marching)
-            if cfg.enabled ~= false and replacement.idle_animation ~= false
+            if cfg.enabled ~= false and replacement.idle_animation ~= false and not composite
                 and not moving and not (isPlayer and actor.stepLanded) then
                 local key = tostring(actor.id or (actor.def and actor.def.name) or actor)
                 local number = tonumber(key:match("(%d+)%D*$"))
@@ -1722,18 +1724,47 @@ end
                 sx = 1 - b * (cfg.scale_xz or 0.003)
                 sz = sx
             end
-            -- Ordinary authored geometry is already at scale 1 with its own pivot.
+            -- Same local transforms as the adapters: R * S for a single body,
+            -- R * T(part) for Surf (no procedural breathing on composites).
             local c, s = math.cos(angle), math.sin(angle)
+            local elements = {}
+            local parts = composite and replacement.parts
+                or {{asset = replacement.asset, mirror = mirror}}
+            local floating, rider = replacement.floating_offset or {}, replacement.rider_offset or {}
+            for _, part in ipairs(parts) do
+                local assetOK, asset = pcall(loadAsset, part.asset)
+                if not assetOK or not asset then return result("resource_unavailable", "asset") end
+                local textureOK, imageData = pcall(textureDataFor, asset, sprite, colors)
+                if not textureOK or not imageData then return result("resource_unavailable", "texture") end
+                local vertices = part.mirror and asset.mirroredVertices or asset.vertices
+                local indices = part.mirror and asset.mirroredIndices or asset.indices
+                if not geometryKeys[vertices] then
+                    nextGeometry = nextGeometry + 1
+                    geometryKeys[vertices] = "g" .. nextGeometry
+                end
+                if not textureKeys[imageData] then
+                    nextTexture = nextTexture + 1
+                    textureKeys[imageData] = "t" .. nextTexture
+                end
+                local ox, oy, oz = 0, replacement.offsetY or 0, 0
+                if composite then
+                    ox, oy, oz = floating.x or 0, floating.y or 0, floating.z or 0
+                    if part.role == "rider" then
+                        ox, oy, oz = ox + (rider.x or 0), oy + (rider.y or 0), oz + (rider.z or 0)
+                    end
+                end
+                elements[#elements + 1] = {
+                    geometry = {key = geometryKeys[vertices], vertices = vertices, indices = indices},
+                    texture = {key = textureKeys[imageData], imageData = imageData},
+                    localTransform = {c*sx, 0, s*sz, c*ox + s*oz, 0, sy, 0, oy,
+                                      -s*sx, 0, c*sz, -s*ox + c*oz, 0, 0, 0, 1}
+                }
+            end
             return {
                 status = "resolved",
                 nativeOrigin = {x = px, z = actor.py, lift = actor.py - posedY},
                 anchorOffset = {x = 8, y = 0, z = 8},
-                elements = {{
-                    geometry = {key = geometryKeys[vertices], vertices = vertices, indices = indices},
-                    texture = {key = textureKeys[imageData], imageData = imageData},
-                    localTransform = {c*sx, 0, s*sz, 0, 0, sy, 0, replacement.offsetY or 0,
-                                      -s*sx, 0, c*sz, 0, 0, 0, 0, 1}
-                }}
+                elements = elements
             }
         end
 

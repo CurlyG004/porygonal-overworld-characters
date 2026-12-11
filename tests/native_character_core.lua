@@ -360,8 +360,83 @@ for _,field in ipairs({"playerHidden","flyAnim","flyArrive"}) do
     state[field]=true; check(api.resolveCharacter(actor,context).status=="hidden","native state visibility")
     state[field]=nil
 end
-for _,field in ipairs({"onBike","surfing","fishing","spinning","holeSink"}) do
+for _,field in ipairs({"onBike","surfing","spinning","holeSink"}) do
     actor[field]=true; status("unsupported"); actor[field]=nil
+end
+-- Native special bodies: real registry/PAK/PNG and native Player:pose.
+do
+    local ordinary=resolve(api)
+    local keys={}
+    actor.surfSprite={def={id="SPRITE_SEEL",frames=6,walker=true},seed="surf"}
+    -- Image recognition matches the adapters even without a registered bike ID.
+    actor.bikeSprite={def={id="PLAYER_BIKE",image="player_bike.png",frames=6,walker=true},seed="bike"}
+    for _,field in ipairs({"surfing","onBike","fishing"}) do
+        actor[field]=true
+        for _,facing in ipairs({"down","right","up","left"}) do
+            actor.facing=facing
+            for _,phase in ipairs({0,1}) do
+                actor.moving=phase==1; actor.animClock=phase==1 and 4 or 0
+                actor.bobTimer=15
+                local value=resolve(api)
+                check(value.status=="resolved",field.." resolves native appearance")
+                check(#value.elements==(field=="surfing" and 2 or 1),field.." complete element count")
+                check(value.nativeOrigin.x==actor.px and value.nativeOrigin.z==actor.py
+                    and value.nativeOrigin.lift==(field=="surfing" and -1 or 0),"native origin/lift once")
+                check(value.anchorOffset.x==8 and value.anchorOffset.z==8,"special world anchor")
+                local theta=({down=0,right=math.pi/2,up=math.pi,left=-math.pi/2})[facing]
+                for _,part in ipairs(value.elements) do
+                    local m=part.localTransform
+                    check(#m==16 and m[13]==0 and m[14]==0 and m[15]==0 and m[16]==1,
+                        "special CPU affine transform")
+                    check(#part.geometry.vertices>3 and #part.geometry.indices>3
+                        and part.texture.imageData and part.texture.key,"special real CPU resources")
+                    if field=="surfing" then
+                        check(near(m[1],math.cos(theta)) and near(m[3],math.sin(theta)),"Surf cardinal yaw")
+                        check(m[6]==1,"Surf has no breathing or Water displacement")
+                    end
+                end
+                if field=="surfing" then
+                    local a,b=value.elements[1],value.elements[2]
+                    local offset=Tuning.mounts.seel.rider_offset
+                    check(near(b.localTransform[8]-a.localTransform[8],offset.y),"authored rider offset once")
+                    check(a.geometry.key~=b.geometry.key,"Surf mount and rider geometry distinct")
+                end
+                if facing=="down" then keys[field..phase]=value.elements[1].geometry.key end
+                if phase==0 then keys[field..facing]=value.elements[1].geometry.key end
+            end
+        end
+        check(keys[field.."right"]~=keys[field.."left"],field.." native mirror geometry")
+        actor.facing="down"; actor.moving=false; actor.animClock=0
+        local before=resolve(api)
+        FX.customRamp={{13,14,15},{16,17,18},{19,20,21},{22,23,24}}
+        local recolored=resolve(api)
+        for i,part in ipairs(recolored.elements) do
+            check(part.geometry.key==before.elements[i].geometry.key
+                and part.texture.key~=before.elements[i].texture.key,"special recolor preserves geometry")
+            pixelsEqual(part.texture.imageData,FX.effectiveColors(context.mapColors))
+        end
+        FX.customRamp=nil
+        check(resolve(api).elements[1].texture.key==before.elements[1].texture.key,"special texture cache reuse")
+        actor[field]=nil; actor.facing="down"; actor.moving=false; actor.animClock=0
+        check(resolve(api).elements[1].geometry.key==ordinary.elements[1].geometry.key,
+            "native special exit restores ordinary representation")
+    end
+    check(keys.surfing0~=keys.surfing1 and keys.onBike0~=keys.onBike1,"Surf/Bicycle native idle/walk")
+    check(keys.fishing0==keys.fishing1,"Fishing retains its existing idle mesh")
+    check(keys.onBike0~=ordinary.elements[1].geometry.key
+        and keys.fishing0~=ordinary.elements[1].geometry.key,"special meshes are not ordinary Red")
+    actor.surfing=true; actor.fishing=true
+    check(resolve(api).elements[1].geometry.key==keys.fishing0,"native Fishing priority over Surf")
+    actor.fishShakeDy=2; actor.bobTimer=0
+    check(resolve(api).nativeOrigin.lift==-2,"native fishing shake retained")
+    actor.fishShakeDy=nil; actor.surfing=nil; actor.fishing=nil
+    actor.surfSprite=nil; actor.bikeSprite=nil
+    local mounted=api.resolveMounted(context,{facing="right",pose="idle"})
+    check(mounted.status=="resolved" and #mounted.elements==2,"independent mounted Fly preserved")
+    state.flyAnim={phase="flap",t=0}
+    local fly=api.resolveFly(context)
+    check(fly.status=="resolved" and #fly.elements==2,"native Fly preserved")
+    state.flyAnim=nil
 end
 actor.facing="NE"; status("unsupported"); actor.facing="down"
 actor.sprite.def.id="UNKNOWN"; status("missing_model")
@@ -840,6 +915,16 @@ missingRegistry.lookup=function(...)
     local replacement=savedLookup(...); replacement.idle_animation=false; return replacement
 end
 check(resolve(tuningAPI).elements[1].localTransform[6]==1,"per-replacement artistic idle disable")
+actor.surfSprite={def={id="SPRITE_SEEL",frames=6,walker=true},seed="surf"}
+actor.surfing=true
+missingRegistry.lookup=function(...)
+    local replacement=savedLookup(...)
+    replacement.parts[2].asset={mesh="assets/env_t117_missing_rider.lua"}
+    return replacement
+end
+local incomplete=resolve(tuningAPI)
+check(incomplete.status=="resource_unavailable" and incomplete.elements==nil,"Surf missing rider is atomic fallback")
+actor.surfing=nil; actor.surfSprite=nil
 missingRegistry.lookup=function() return nil end
 check(resolve(tuningAPI).status=="missing_pose","missing registry pose")
 missingRegistry.lookup=savedLookup

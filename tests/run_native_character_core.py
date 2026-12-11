@@ -40,6 +40,19 @@ for _, group in ipairs({"redBlue", "yellow"}) do
             print(r.asset.mesh)
         end
     end
+    -- Include the existing special Player paths and independent Fly parts.
+    for _, frame in ipairs({0, 3}) do
+        for _, spec in ipairs({
+            {"SPRITE_SEEL", {isPlayer=true}},
+            {"SPRITE_RED", {isPlayer=true, spriteImage="player_bike.png"}},
+            {"SPRITE_RED", {isPlayer=true, fishing=true}}
+        }) do
+            local r = assert(registry.lookup(spec[1], frame, false, "down", spec[2]))
+            for _, part in ipairs(r.parts or {r}) do print(part.asset.mesh) end
+        end
+        local fly = assert(registry.lookupFly(frame == 0 and "idle" or "walk"))
+        for _, part in ipairs(fly.parts) do print(part.asset.mesh) end
+    end
 end
 '''], cwd=ROOT, text=True)
     # Production still

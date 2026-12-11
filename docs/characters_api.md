@@ -115,7 +115,8 @@ fixed diagnostics, without private registry/PAK objects or exception text.
 
 ## Result and CPU resources
 
-`resolved` always has exactly one element in this version. This complete field
+`resolveCharacter` returns one element for ordinary bodies, Bicycle and Fishing,
+and two elements for Surf. This complete field
 example represents a moving, down-facing player at `(32,48)` whose observed
 posed Y is 38. The named arrays and ImageData are borrowed resources returned
 by OWC, not literal replacement geometry or a grayscale fallback:
@@ -206,6 +207,45 @@ of lift. `anchorOffset={x=8,y=0,z=8}` is in world axes, outside rotation/scale.
 No billboard +12 Z, second +8/+8, second `visualElevation`, automatic foot
 height correction or ground sampling is performed by OWC.
 
+### Native Surf, Bicycle and Fishing (ENV-T117)
+
+`resolveCharacter` also resolves these native Player appearances through the same
+`Registry.lookup` paths used by all four historical renderer adapters. No adapter
+needs to be active. API v1, arguments and borrowed CPU resource ownership remain
+unchanged; no new export or consumer-side appearance selection is required.
+
+The single native `actor:pose()` observation supplies the selected sprite,
+position, facing, phase and flip. Native `surfing`, `onBike` and `fishing` gates
+admit only their corresponding existing typed representations. The registry
+receives `isPlayer`, `fishing`, `spriteDef` and `spriteImage`; Fishing takes the
+existing registry priority, and Bicycle uses the observed sprite identity/image.
+Movement and `stepLanded` retain the existing idle-scale policy. Appearance
+ownership, visibility and unsupported foreground overrides keep their priority.
+
+- Surf returns mount then rider, using the existing Seel and Player mount
+  idle/walk assets, per-part mirrors, `floating_offset` and `rider_offset`.
+  Each local matrix is `R(yaw) * T(partOffset)`, with no breathing on the
+  composite, matching the adapters. Both parts use the observed sprite's
+  effective native palette, as in the existing Surf adapter paths.
+- Bicycle returns the existing Player/bicycle idle or walk mesh, including its
+  native mirror, palette and stationary breathing scale.
+- Fishing returns the existing Player fishing idle mesh with its authored rod;
+  it does not invent a separate rod or a new fishing animation. Native pose
+  facing, lift (including fishing shake) and transition timing remain native.
+
+Native origin, signed lift and world-axis anchor `(8,0,8)` are unchanged for all
+three paths. No terrain, Sea height or Water/WPO displacement enters the CPU
+result. OWE already applies its shared Water translation once to every Surf
+element before the visible and shadow passes. Consumers must iterate the full
+`elements` array and preserve each supplied local transform.
+
+Surf resolves atomically: a missing mount/rider asset, texture or palette returns
+a failure without partial elements. Geometry, mirrors, recolored ImageData,
+opaque keys, cache identity and retirement use the existing mechanisms.
+Unsupported special bodies still return failure for the consumer's normal
+fallback. Ordinary NPC Seel remains a single body. `resolveFly` and
+`resolveMounted` retain their existing independent Fly behavior.
+
 ## Native appearance policy
 
 The true registered idle/walk meshes are decoded from the existing V4 package, using
@@ -234,7 +274,7 @@ observation. It accepts a diagonal only when the returned selected token's
 `sprite` is exactly the observed sprite. `token.spriteId` supplies identity;
 cell-based fixed one-frame sheets need no `sprite.def.id`. An invalid known
 sheet returns `missing_pose/native_pose`; it cannot fall back to ordinary Red.
-Other special player paths retain their existing unsupported statuses.
+Other selected appearance overrides retain their existing unsupported statuses.
 
 Source priority is native visibility, native selected appearance (foreground
 before eligible locomotion), exact diagonal token mapping, then ordinary
@@ -626,8 +666,8 @@ Yellow has the same list except Nurse has a real `nurse_Y_walk`; it adds
 walk. Idle-only native sheets remain supported; a forced walk request is an
 explicit asset failure. No missing assets are created or remapped.
 
-Remaining exclusions: diagonal NPCs, other special/overridden player states, bike,
-Surf, fishing, spinning, hole-sink, ordinary actor composites (independent native Fly is supported above), authored tileset `spe1` figures,
+Remaining exclusions: diagonal NPCs, other special/overridden player states,
+spinning, hole-sink, other ordinary actor composites (native Surf and independent native Fly are supported above), authored tileset `spe1` figures,
 true-color sheets, multipart cell sheets, explicit `frameOverride`, and other mod-owned
 NPC definitions (`actor.def.owner` present, except the exact Ecosystem path above).
 Unknown observed IDs return `missing_model`; other mod-owned actors and recognized
@@ -641,8 +681,8 @@ Run from this repository:
 python tests/run_native_character_core.py
 ```
 
-The targeted headless test enumerates both real registries and uses all 120
-available ordinary PAK chunks, Python zlib
+The targeted headless test enumerates both real registries and their ordinary,
+Surf, Bicycle, Fishing and Fly PAK assets, using Python zlib
 decompression and Pillow-decoded source PNG pixels. Production Lua performs
 its own protected-stream/index/mesh decoding; its decompress boundary is fed
 the matching real decoded bytes. Real Player.pose/walkPhase, NPC.pose/walkPhase,
