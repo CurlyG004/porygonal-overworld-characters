@@ -82,6 +82,85 @@ local function resolve(api)
 end
 
 local api,owner,reads=setup("red",false)
+if arg[2]=='locomotion' then
+    dofile('tests/locomotion_presentation.lua')(api,actor,state,context,check)
+    owner:releaseAll()
+    print('PASS native locomotion presentation: '..checks..' checks; no game')
+    return
+end
+if arg[2]=='swimmers' then
+    owner:releaseAll()
+    local Version=dofile('game_version_profile.lua')
+    local nativeSprite=require('data.generated.sprites').SPRITE_SWIMMER
+    check(nativeSprite.image=='assets/generated/sprites/swimmer.png','native PNG fallback reference preserved')
+    for _,version in ipairs({'red','blue','yellow'}) do
+        local api,owner,reads=setup(version,false)
+        Version.configure(version=='yellow' and 'yellow' or 'redBlue')
+        local registry=assert(loadfile('character_registry.lua'))(Tuning,Version)
+        local swimmer=setmetatable({id='swimmer',mapId='ROUTE_21',px=32,py=64,
+            visualElevation=0,stepFlip=false,moving=true,marching=false,
+            sprite={def=nativeSprite,seed='swimmer'}}, {__index=NPC})
+        local context={state={map={id='ROUTE_21'},entities={swimmer}},time=0,
+            mapColors={{255,255,255},{180,140,100},{70,80,90},{0,0,0}}}
+        local samples={}
+        for _,mode in ipairs({'gbc','redpp'}) do
+            FX.mode=mode
+            local colors=FX.usesGbcPack() and FX.spriteObp(nativeSprite,'swimmer')
+                or FX.effectiveColors(context.mapColors)
+            for _,facing in ipairs({'down','up','left','right'}) do
+                swimmer.facing=facing
+                for _,phase in ipairs({0,1}) do
+                    swimmer.animClock=phase==0 and 0 or 4
+                    local pose=phase==0 and 'idle' or 'walk'
+                    local replacement=registry.lookup('SPRITE_SWIMMER',
+                        phase==0 and SR.STAND[facing] or SR.WALK[facing],facing=='right',facing)
+                    check(replacement.asset.mesh=='assets/_22_swimmer_'..pose..'.lua'
+                        and replacement.asset.meshSource=='character_lua','exact Swimmer Lua pose')
+                    check(replacement.facing==facing and replacement.mirror==(facing=='right'),
+                        'Swimmer keeps native cardinal orientation/mirror convention')
+                    local value=api.resolveCharacter(swimmer,context)
+                    check(value.status=='resolved','native Swimmer '..version..'/'..mode..'/'..facing..'/'..pose)
+                    local e=value.elements[1]
+                    check(#e.geometry.vertices==639 and #e.geometry.indices==1512,'authored Swimmer mesh, no generated pose')
+                    check(value.nativeOrigin.lift==0 and swimmer.px==32 and swimmer.py==64,'native anchor unchanged')
+                    local angle=({down=0,up=math.pi,left=-math.pi/2,right=math.pi/2})[facing]
+                    check(near(e.localTransform[1],math.cos(angle))
+                        and near(e.localTransform[3],math.sin(angle))
+                        and near(e.localTransform[6],1),'Swimmer reference +Z and unit scale')
+                    for i,pixel in ipairs(fixture.pixels) do if pixel[4]>0 then
+                        local shade=pixel[1]>.83 and 1 or pixel[1]>.5 and 2 or pixel[1]>.17 and 3 or 4
+                        local p=e.texture.imageData.pixels[i]
+                        for component=1,3 do
+                            assert(near(p[component],colors[shade][component]/255),'Swimmer native palette pixel')
+                        end
+                    end end
+                    samples[pose]=samples[pose] or e.geometry.vertices
+                    local again=api.resolveCharacter(swimmer,context)
+                    check(again.elements[1].geometry.key==e.geometry.key,'Swimmer cache reused')
+                end
+            end
+        end
+        check(samples.idle~=samples.walk and reads['assets/_22_swimmer_idle.lua']==1
+            and reads['assets/_22_swimmer_walk.lua']==1,'two distinct cached exports read once')
+        check(not reads['assets/porygonal_characters.pak'],'Swimmer does not use historical protected mesh')
+        owner:releaseAll()
+        check(api.resolveCharacter(swimmer,context).reason=='core_retired','Swimmer provider retirement')
+    end
+    check(made==freed,'targeted Swimmer images retired')
+    print('Swimmer pose/palette checks passed: '..checks)
+    return
+end
+if arg[2]=="representations" or arg[2]=='mount-poses' or arg[2]=='capture' then
+    owner:releaseAll()
+    if arg[2]=='capture' then
+        dofile('tests/native_capture.lua')(setup,check,actor,context)
+    elseif arg[2]=='mount-poses' then
+        dofile('tests/mount_poses.lua')(setup,check,context,fixture)
+    else dofile("tests/independent_representation.lua")(setup,check,fixture,actor,context) end
+    check(made==freed,"all targeted CPU images retired exactly once")
+    print((arg[2]=='capture' and 'Native capture checks passed: ' or arg[2]=='mount-poses' and 'Mount pose checks passed: ' or 'Independent representation checks passed: ')..checks)
+    return
+end
 check(not reads["renderers/renderer_manager.lua"],"OFF loads no historical wrappers")
 FX.mode="gbc"
 local base=resolve(api)

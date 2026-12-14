@@ -5,7 +5,164 @@
 Namespace: `mod.find("PORYGONAL_OVERWORLD_CHARACTERS").exports.characters`.
 The facade contains `apiVersion = 1`, `resolveCharacter(actor, context) -> result`
 and optional `resolveFly(context) -> result` (dot calls, no `self`).
+Optional `resolveCapturePresentation(object, context) -> result` supplies native
+capture props through the same CPU schema; see [Native capture](native_capture.md)
+for the approved OWC-T050 extension and the required OWE collection ticket.
 Contract version, manifest API, mod version and PAK version are independent.
+
+## Optional player locomotion spatial reference (ENV-T144)
+
+`resolveCharacter` may include `locomotionReferenceYaw`, a finite angle in
+radians identifying the spatial yaw already baked into `elements[*].localTransform`.
+It is supplied only for ordinary player WALK/BICYCLE/SURF representations and
+recognized standalone Diagonal appearances. NPCs, fishing and foreground
+AIM/THROW/BALL_RAISE overrides omit it. Existing consumers may ignore it.
+
+OWC still resolves poses, palettes, local symmetries (including gait), scales,
+artistic offsets and the complete mount/rider assembly. Reflected vertices and
+their corrected winding are unchanged. A consumer that owns spatial placement
+may compose `R(worldYaw) * R(-locomotionReferenceYaw) * localTransform` about the
+existing common anchor. This replaces only spatial rotation: it must never
+replace a local reflection with a rotation, alter artistic pivots, or rotate
+mount and rider separately. OWE uses the same composition with the existing
+FLY pitch inserted between world yaw and inverse reference yaw.
+
+Consumers must retain the original result when this optional field is absent.
+No input, native facing or camera policy is added to OWC. The standalone
+Diagonal lookup and historical adapters remain compatible without OWE.
+
+## Independent registered representations (ENV-T120 v1.0)
+
+Optional dot call: `characters.resolveRepresentation(request) -> result`.
+Check that this function exists. This extends API v1 without changing
+`resolveCharacter`, `resolveMounted`, `resolveFly` or the renderer adapters.
+The independent path resolves visual assets only; it does not observe or
+replace a native actor. Native Ecosystem NPC resolution still requires the
+exact live body, owner, map and generation data through `resolveCharacter`.
+
+All three descriptor fields are required:
+
+| Field | Contract |
+| --- | --- |
+| `species` | Exact case-sensitive species key in the existing Ecosystem visual registry. |
+| `pose` | Exact case-sensitive registered pose key; no default or animation clock. |
+| `palette` | Final individual colors: dense array of four dense `{r,g,b}` triples, finite RGB values in 0..255, lightest to darkest. |
+
+No optional fields are currently supported. Unknown fields return `unsupported`;
+this includes variants, animation phase, native identities and world coordinates.
+Choose the pose explicitly on each call; repeated resolutions never advance
+animation or simulation. No individual identity, map, habitat, state, native
+sprite or `context.time` is required. Palette values are used directly, with no
+map, display-mode or custom-ramp conversion. A visual variant expressed solely
+by colors uses `palette`; other variant selectors are not supported.
+
+Current registered coverage:
+
+| Species | Poses |
+| --- | --- |
+| `PIDGEY`, `SPEAROW` | `idle`, `walk`, `flyA`, `flyB` |
+| `FEAROW`, `PIDGEOT` | `flyA`, `flyB` (independent SKY use; no terrestrial pose registered) |
+| `CHARIZARD` | `idle`, `flyA`, `flyB` (visual resources only; no wild Creature or walk pose) |
+| `RATTATA`, `NIDORAN_M`, `NIDORAN_F` | `idle`, `walk`, `lay` |
+
+FEAROW uses `assets/pkmn_022_fearow_flya.lua` and
+`assets/pkmn_022_fearow_flyb.lua`, with the existing grayscale texture and supplied
+individual palette. Unregistered terrestrial poses return `missing_pose`.
+PIDGEOT keeps public poses flyA/flyB, mapped to `assets/pkmn_018_pidgeot_fly_up.lua`
+and `assets/pkmn_018_pidgeot_fly_down.lua` without modifying the authored meshes. Wild
+SKY and player FLY share artistic resources, never Creature or movement state.
+
+Resolution uses the existing registry's species/pose asset table and allowlisted
+Lua-mesh loader. Adding a compatible species or pose there requires no facade
+change. Native player appearances, mounts, capture props, TCG bodies and arbitrary
+asset paths are not identities supported by this capability. Existing composite
+mounted representations remain available through `resolveMounted`.
+
+ENV-T127 extends API v1 with optional `listMounts("FLY"|"SURF")`, returning copied
+`{id,label,kind,species,representation,poses,paletteSource,tuning}` entries.
+`Registry.mounts` owns selection metadata; species meshes stay in the visual
+registry. Both flight poses must be registered and available before a species is
+offered. FLY choices are DEFAULT (Bird), PIDGEY, SPEAROW, FEAROW, PIDGEOT, CHARIZARD;
+SURF remains DEFAULT (Seel). Optional `resolveMounted` request field `mount`
+overrides `context.mounts.fly`; native `resolveFly` uses that context preference.
+An absent/invalid selection uses DEFAULT. A selected-resource failure retries the
+whole DEFAULT composite atomically; it never returns only the rider or mount.
+
+Pokémon mounts use `palettes/overworld_species.lua`, the packaged overworld sprite
+catalogue, followed by `PaletteFX.effectiveColors`. Their metadata reports
+`paletteSource="overworld_species"`. Bird/Seel DEFAULT retain their historical
+sources; rider colors remain independent. No Ecosystem service or native battle
+palette data is needed to obtain a species ramp.
+
+Catalogue provenance: unchanged copy of Ecosystem's generated
+`palettes/creature_palettes.lua`, extracted by `tools/import_creature_palettes.py`
+from the 151 normal/shiny overworld PNG pairs. Wild Creature colors use that
+catalogue's `resolve(species,variant)` (including SKY population initialization).
+OWC packages the same generated data locally; it never loads the Ecosystem mod.
+For source updates, replace this generated module with the importer output rather
+than editing individual RGB values. The first white ramp entry represents the
+sprite's transparent slot; the three opaque colors follow in luminance order.
+Meshes retain their existing four-shade texture/UV and alpha contract.
+Mounts select the normal variant. Applicable global grayscale, inversion,
+classic, custom-ramp and shade-map transforms remain native `effectiveColors`.
+OWE provides the native MOUNTS options submenu and persists independent `fly_mount`
+and `surf_mount` keys through its existing modOptions bucket. No native FLY/SURF
+authorization, team ownership, physics, or Pokémon save record is changed.
+Charizard's user assets register idle/flyA/flyB only: the corrected ENV-T127 scope
+creates no wild Charizard, Flight Profile, social parameters or population entry.
+
+```lua
+local api = mod.find("PORYGONAL_OVERWORLD_CHARACTERS").exports.characters
+local value = api.resolveRepresentation({
+    species = "PIDGEY",
+    pose = "flyA",
+    palette = {{245,230,250}, {180,90,160}, {80,40,100}, {15,10,20}}
+})
+if value.status == "resolved" then
+    -- Borrow value.elements[1] for the consumer's own renderer and placement.
+end
+```
+
+Success is the existing complete CPU schema: `status = "resolved"`, zero
+`nativeOrigin = {x=0,z=0,lift=0}`, zero `anchorOffset = {x=0,y=0,z=0}` and one
+element with `geometry = {key,vertices,indices}`, `texture = {key,imageData}`
+and `localTransform`. Authored coordinates, pivots, UVs and shading are retained;
+the row-major local matrix is identity. There is no procedural breathing,
+native perch offset, native elevation, mirror or yaw applied. The consumer owns
+world position, orientation and altitude and applies them once. This schema is
+compatible with the existing OWE CPU consumer; no renderer change is required.
+
+Failures contain `status` and `reason`, without partial `elements`:
+
+| Status / reason | Meaning |
+| --- | --- |
+| `error / invalid_input` | Missing descriptor, species or pose, or incorrect types. |
+| `unsupported / representation_field` | Unrecognized descriptor field. |
+| `missing_model / registry_representation` | Species not registered here. |
+| `missing_pose / registry_representation` | Pose not registered for this species. |
+| `resource_unavailable / representation_palette` | Missing or invalid palette. |
+| `resource_unavailable / asset` or `/ texture` | Required resource could not load or recolor. |
+| `error / core_retired` | Facade has retired. |
+| `error / resolution_failed` | Protected internal resolution failed. |
+
+The existing CPU asset, mirror, source-texture and recolor caches, opaque facade
+keys and ResourceOwner retirement are reused. Identical poses/palettes share
+compatible resources across independent calls and native bodies; palette changes
+do not duplicate geometry. No descriptor or individual is retained. As with the
+native API, cached palettes live until provider retirement; consumers must not
+mutate or release borrowed arrays or ImageData, and own all GPU resources.
+Reacquire after F5 and discard old borrowed references and consumer GPU caches.
+
+Targeted headless verification reuses the existing runner and fixture machinery:
+
+```text
+python tests/run_native_character_core.py --representations --temp-root ../.porygonal-temp/ENV-T120/DELETE
+```
+
+This selects the independent representation replay and adjacent native interfaces
+without the historical Diagonal replay. It checks real meshes/PNG palettes and
+resource reuse/retirement in Red and Yellow with simulated ImageData and native
+Player/NPC poses. It does not launch the game or validate rendering/gameplay.
 
 ## Independent mounted capability (ENV-T089 v1.0)
 
@@ -19,26 +176,92 @@ finite `time`, raw `mapColors` where required and optional `sourceMap`.
 `request.facing` supplies orientation using the existing yaw convention.
 Supply either finite `request.time` in seconds or explicit `request.pose`
 (`"idle"` / `"walk"`). Explicit pose wins; otherwise both elements alternate
-idle/walk synchronously every 0.05 seconds. The consumer owns that time and pauses.
+idle/walk synchronously every 0.05 seconds when `riderPose` is omitted.
+The consumer owns that time and pauses.
+
+Optional mounted Capture selection (ENV-T133 v1.0):
+
+```lua
+local result = characters.resolveMounted(context, {
+    facing = "right", mount = "CHARIZARD",
+    pose = "idle",       -- mount UP; "walk" selects DOWN
+    riderPose = "aim",   -- "aim" or "throw"; omit for normal synchronized flight
+})
+```
+
+`riderPose` selects only the rider. It does not choose, pause or retime the mount.
+The existing required `pose` or finite `time` still controls the mount; all six
+FLY choices (DEFAULT, PIDGEY, SPEAROW, FEAROW, PIDGEOT, CHARIZARD) are supported.
+Unknown rider values return `missing_pose/mounted_rider_pose`. No gameplay,
+appearance token, Ball, target or orientation state is installed. `resolveFly`
+and SURF are unchanged; existing requests without the field keep their behavior.
+
+Resources are `assets/_01_red_mount_aim.lua` and
+`assets/_01_red_mount_throw.lua` (878 vertices, 640 triangles each), loaded by
+the existing `character_lua` allowlist/cache with `assets/grayscale_palette.png`
+and the unchanged player/version palette policy. Both use the same mounted
+reference: face +Z, anatomical right -X, +Y upward. Geometry and winding are
+unreflected. The existing common `R(yaw)*T(partOffset)` applies to both parts,
+including each mount's individual seat offsets; consumer world placement is
+unchanged. No export or tuning value is rewritten.
+
+Mounted hand reference for a future Ball consumer: the bounds center of the
+right-hand component in rider-local mesh units is approximately
+`(-3.470572, 8.851967, -0.300460)` for AIM and
+`(-3.470572, 9.068692, 0.865495)` for THROW. These are geometry measurements,
+not a final artistic Ball calibration. Whole-mesh bounds are AIM
+`(-5.918580,-0.396154,-4.691325)..(6.766247,14.521769,6.459870)` and THROW
+`(-4.934744,-0.396154,-3.525370)..(6.766247,14.738495,7.625824)`.
+Their origins/pivots are the authored mounted reference, not the mesh bounds
+center. A future Ball attachment must account for the rider seat translation,
+common rotation, Ball mesh center and the distinct hand positions; the validated
+terrestrial anchor must not be copied blindly. ENV-T134 activates a separate
+`capture.mounted_ball_anchor` in `character_tuning.lua`, initially the AIM hand
+reference above, for both HOLD and release. Identity-checked Ball receipts with
+`mounted="SURF"/"FLY"` select it; per-mount offsets and common facing are applied
+before the existing release correction. Native SURF Capture keeps its mount and
+selects the same new rider meshes through `resolveCharacter`. OWE owns airborne
+placement and the Water-adjusted SURF base. See Ecosystem's
+`docs/mounted_capture.md` for the presentation-only mounted throw contract.
 
 The result uses the existing complete two-element CPU schema. Both
 `nativeOrigin` and `anchorOffset` are zero: the consumer supplies its own world
 anchor. Each local matrix is `R(yaw) * T(partOffset)`, with no additional scale.
-Bird offset is (0,0,0); Red is (0,8,-5), rotated by that same yaw exactly once.
+The selected mount and rider offsets come from `Tuning.mounts[entry.tuning]`,
+rotated by that same yaw exactly once. Pidgeot preserves the user's (0,3,-5)
+rider setting; DEFAULT Bird restores the repository's historical (0,8,-5).
 OWC owns these relative artistic transforms; OWE owns trajectory, world placement,
 terrain elevation and altitude. OWE's renderer applies `T(worldPosition)` once,
 without a second terrain sample, map placement, anchor offset or rotation.
 
-Resources remain `assets/bird_idle.lua`, `assets/bird_walk.lua`,
-`assets/red_mount_idle.lua`, `assets/red_mount_walk.lua` from
-`assets/porygonal_characters.pak` and `assets/grayscale_palette.png`. Existing
+FLY logical `idle` / `walk` retain their cadence and now explicitly mean UP/DOWN
+(ENV-T127 v1.2). Without `riderPose`, both parts use that shared artistic phase:
+
+| Mount | UP (`idle`) | DOWN (`walk`) |
+| --- | --- | --- |
+| Rider, all mounts | `assets/_01_red_mount_up.lua` | `assets/_01_red_mount_down.lua` |
+| DEFAULT Bird | `assets/_09_bird_fly_up.lua` | `assets/_09_bird_fly_down.lua` |
+| CHARIZARD | `assets/pkmn_006_charizard_fly_up.lua` | `assets/pkmn_006_charizard_fly_down.lua` |
+| PIDGEOT | `assets/pkmn_018_pidgeot_fly_up.lua` | `assets/pkmn_018_pidgeot_fly_down.lua` |
+| PIDGEY, SPEAROW | existing flyA | existing flyB |
+| FEAROW | existing flyB | existing flyA |
+
+Legacy A/B assignments were established by comparing lateral wing-tip geometry
+to the new authored UP/DOWN references, not by assuming A means UP. Fearow's
+mount-only `flightPoses` metadata expresses its different authored order; its
+independent/wild pose registry is unchanged. Pidgeot's public flyA/flyB aliases
+continue to work for independent SKY resolution. No authored mesh is rewritten.
+SURF alone retains the existing packaged `red_mount_idle` / `red_mount_walk`
+references. All use `assets/grayscale_palette.png`. Existing
 CPU geometry/texture caches and borrowed-resource lifetimes are reused. Failure
 of either part returns the existing failure status without partial `resolved`
 elements. Retirement returns `error/core_retired`.
 
 Palette behavior matches ENV-T087 v1.1: rider follows the ordinary player's
-OBJ/custom-ramp policy; Bird retains its historical policy, including its
-ADVANCED sprite-OBP resolution. Raw `mapColors` are not used as a shared ramp.
+OBJ/custom-ramp policy; DEFAULT Bird retains its historical policy, including its
+ADVANCED sprite-OBP resolution. Selected Pokémon use the packaged overworld
+species catalogue followed by native `effectiveColors` global transforms.
+Raw `mapColors` are not used as a shared ramp.
 No dependency on `flyFade`, `flyAnim`, `flyDest`, `flyArrive` or `playerHidden`.
 
 Acquire from the native `mods.loaded` event after all entries have run. A
@@ -450,7 +673,9 @@ Ground height, GPU allocation, depth, camera and culling remain consumer work.
 
 Native invisibility/destruction returns hidden without elements before pose,
 Ecosystem query or artistic loading. CAPTURE_OWNED alone never hides a body.
-No Ball, aim, PresentationObject, new shadow or capture gameplay is integrated.
+That Ecosystem creature-body path adds no Ball, aim, PresentationObject, new shadow
+or capture gameplay. Capture props use the separate optional capability documented
+in [Native capture](native_capture.md).
 
 Additional reasons reuse existing public statuses:
 
@@ -532,9 +757,28 @@ native windows; arrival preserves the tuning's landing/settle duration ratio.
 Historical departure duration settings remain historical adapter settings and
 do not override native phase lengths here.
 
-Resources come through `Registry.lookupFly(pose)` and the existing PGCHAR04 CPU
-reader: `bird_idle`, `bird_walk`, `red_mount_idle`, `red_mount_walk`, all logical
-`assets/*.lua` paths inside the unchanged PAK, with `assets/grayscale_palette.png`.
+Resources come through `Registry.lookupFly(pose)`. Its historical logical
+`idle` / `walk` phases select DEFAULT Bird's UP / DOWN exports through the
+validated allowlisted Lua CPU loader.
+The optional selected species is resolved through its existing visual registry.
+The FLY rider uses `_01_red_mount_up` / `_01_red_mount_down` in the same phase.
+The old packaged rider poses remain unchanged for SURF. Both use
+`assets/grayscale_palette.png`. This mapping also
+applies to `resolveMounted` and existing historical adapters using `lookupFly`;
+their cadence, transforms and public pose arguments remain unchanged.
+The focused command `python tests/run_native_character_core.py --mount-poses
+--temp-root ../.porygonal-temp/ENV-T127` checks UP/UP and DOWN/DOWN for all six FLY
+mounts under Red/Blue/Yellow, the real rider geometry, SURF references and teardown.
+It also checks independent species aliases, rider palette independence, the native
+Charizard identity and actual recolored RGBA under global modes. Palette diagnosis:
+CHARIZARD is correctly Dex 006 / internal 180, but battle `monPal` selects REDMON.
+Neither that ramp nor the named native CHARIZARD ramp matches the overworld
+reference. Mounts now use the same generated sprite source as wild representations:
+Charizard's normal opaque colors resolve to #EE7B18, #4A83A4 and #000000 before
+global transforms. No Charizard exception or mount-local RGB table is used.
+Ordinary native `SPRITE_BIRD` still resolves its terrestrial `bird_idle` /
+`bird_walk` resources: no native flight state is inferred. Bird is not added
+to the independent species contract of `resolveRepresentation`.
 Fly base-color selection (ENV-T087 v1.1) is separate for each part. The Red
 rider follows ordinary `resolveCharacter`: custom ramp through `effectiveColors`
 first; otherwise ADVANCED uses the sprite's `gen1ObjColors`, then the player's
@@ -562,9 +806,9 @@ No new rider variant, mirrored geometry or breathing scale is introduced.
 
 `nativeOrigin={x=player.px,z=player.py,lift=0}` and
 `anchorOffset={x=8,y=0,z=8}` identify the common ground anchor. Each local matrix
-is `T(trajectory) * R(yaw) * T(partOffset)`. Bird offset is (0,0,0), rider
-(0,8,-5); the rider offset rotates with the assembly. Artist settings remain
-in `character_tuning.lua` (`mounts.bird`, `fly.animation`) and their semantic
+is `T(trajectory) * R(yaw) * T(partOffset)`. Mount and rider offsets are read
+unchanged from tuning; the rider offset rotates with the assembly. Artist settings remain
+in `character_tuning.lua` (`mounts[selection.tuning]`, `fly.animation`) and their semantic
 mapping in `character_registry.lua` (`fly_mount`, `fly_animation`, `lookupFly`).
 
 OWC owns models, palettes, poses and local choreography. OWE samples Ground
@@ -722,3 +966,36 @@ Notifications and handle retirement in this replay are simulated; it does not
 validate actual movement execution, real Sword gameplay, live F5, GPU shadows
 or locomotion feeling. Without the sibling checkout this test is unavailable;
 the production core does not require it.
+
+## Swimmer Lua poses (ECO-T142 v1.1)
+
+`SPRITE_SWIMMER` uses the existing `character_lua` loader/allowlist and native
+idle/walk frame resolution for both Red/Blue and Yellow:
+
+| Previous protected mesh key | Authored Lua export |
+| --- | --- |
+| `assets/swimmer_idle.lua` | `assets/_22_swimmer_idle.lua` |
+| `assets/swimmer_walk.lua` | `assets/_22_swimmer_walk.lua` |
+
+The registry's native cardinal rotation/mirror convention remains unchanged
+(reference DOWN/+Z), with unit mesh scale and unmodified pivots. Idle bounds
+are X [-5.737696, 5.737696], Y [-6.427315, 7.813152], Z [-5.677266, 4.832335];
+walk bounds are X [-5.737696, 6.033783], Y [-7.686783, 8.446161],
+Z [-8.353755, 6.413247], in the existing native-pixel mesh convention.
+These are exported geometry bounds, not a visual calibration.
+
+The common texture remains `assets/grayscale_palette.png`; native palette
+selection still owns the colors. The engine's
+`assets/generated/sprites/swimmer.png` and the protected PAK are retained.
+There was no direct per-pose Swimmer PNG mesh reference in the current OWC
+registry: the old `.lua` mesh keys selected protected geometry. Native PNG
+fallbacks and historical renderer resources have not been deleted or rewritten.
+OWE consumes these Lua poses through the existing character facade and retains
+its generic maritime Swimmer water/wave alignment. No NPC data or dialogue changes.
+
+Targeted CPU-only verification, using the existing native fixture runner:
+`python tests/run_native_character_core.py --swimmers --temp-root ../.porygonal-temp/ECO-T142/DELETE-native-core`.
+The generated fixture is automatically deleted. This checks native NPC pose,
+four cardinal orientations, unit scale, palette pixel baking, the two real Lua
+exports, cache/retirement and native PNG fallback references. It launches no game
+or GPU and does not run the full historical representation suite.

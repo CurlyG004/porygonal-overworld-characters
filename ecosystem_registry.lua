@@ -9,6 +9,10 @@ function Registry.lookupCaptureAim()
     return captureAim
 end
 local meshes = {
+    TENTACOOL = {
+        idle = "assets/pkmn_072_tentacool_idle.lua",
+        walk = "assets/pkmn_072_tentacool_walk.lua"
+    },
     RATTATA = {
         idle = "assets/pkmn_019_rattata_idle.lua",
         walk = "assets/pkmn_019_rattata_walk.lua",
@@ -30,6 +34,19 @@ local meshes = {
         flyA = "assets/pkmn_016_pidgey_flya.lua",
         flyB = "assets/pkmn_016_pidgey_flyb.lua"
     },
+    FEAROW = {
+        flyA = "assets/pkmn_022_fearow_flya.lua",
+        flyB = "assets/pkmn_022_fearow_flyb.lua"
+    },
+    PIDGEOT = {
+        flyA = "assets/pkmn_018_pidgeot_fly_up.lua",
+        flyB = "assets/pkmn_018_pidgeot_fly_down.lua"
+    },
+    CHARIZARD = {
+        idle = "assets/pkmn_006_charizard_idle.lua",
+        flyA = "assets/pkmn_006_charizard_fly_up.lua",
+        flyB = "assets/pkmn_006_charizard_fly_down.lua"
+    },
     SPEAROW = {
         idle = "assets/pkmn_021_spearow_idle.lua",
         walk = "assets/pkmn_021_spearow_walk.lua",
@@ -45,25 +62,46 @@ local birdImages = {
 -- elevation is already present; both idle meshes have their feet near Y=0.
 local birdPerchedOffsetY = -11
 
+-- Independent artistic identity: no native state, image or perch calibration.
+function Registry.lookupRepresentation(species, pose)
+    local poses = meshes[species]
+    if not poses then return nil, "missing_model" end
+    local mesh = poses[pose]
+    if not mesh then return nil, "missing_pose" end
+    return {asset = {mesh = mesh, meshSource = "ecosystem_lua",
+        texture = "assets/grayscale_palette.png", paletteMode = "gen1"}}
+end
+
 local function matchesImage(image, path)
     if type(image) ~= "string" then return false end
     image = image:gsub("\\", "/")
     return image == path or image:sub(-#path - 1) == "/" .. path
 end
 local playerMeshes = {
-    ECO_CAPTURE_RED_AIM = "assets/red_aim.lua",
-    ECO_CAPTURE_RED_THROW = "assets/red_throw.lua"
+    ECO_SUMMON_BALL_RAISE = "assets/_01_red_ball_raise.lua",
+    ECO_CAPTURE_RED_AIM = "assets/_01_red_aim.lua",
+    ECO_CAPTURE_RED_THROW = "assets/_01_red_throw.lua"
 }
+local captureFacings = {}
+for _, sprite in ipairs({"ECO_CAPTURE_RED_AIM","ECO_CAPTURE_RED_THROW"}) do
+    for _, facing in ipairs({"NE","SE","SW","NW"}) do
+        local id = sprite .. "_" .. facing
+        playerMeshes[id], captureFacings[id] = playerMeshes[sprite], facing
+    end
+end
 local captureBallMeshes = {
-    POKE_BALL = "assets/ball_poke_idle.lua",
-    GREAT_BALL = "assets/ball_great_idle.lua",
-    ULTRA_BALL = "assets/ball_ultra_idle.lua",
-    MASTER_BALL = "assets/ball_master_idle.lua"
+    POKE_BALL = "assets/ball_poke.lua",
+    GREAT_BALL = "assets/ball_great.lua",
+    ULTRA_BALL = "assets/ball_ultra.lua",
+    MASTER_BALL = "assets/ball_master.lua"
 }
 -- Provisional SOUTH depth calibration: facing +Z, so backward is -Z.
 local heldBallOffsetZ = {down = -3}
 -- Provisional side spacing, extending the native EAST -X / WEST +X hand anchors.
 local heldBallOffsetX = {right = -1, left = 1}
+-- Native 3D Capture: common right-hand anchor relative to Red's ground anchor.
+-- Reference faces +Z; anatomical right is -X. Preserve the SOUTH calibration.
+local captureRightHand = {x = -6, z = 1}
 -- ECO CaptureWiggles logical frames: neutral, one pixel left, one pixel right.
 local shakeOffsetXByFrame = {[0] = 0, [1] = -1, [2] = 1}
 
@@ -79,6 +117,7 @@ function Registry.lookupCaptureBall(visual)
         offsetY = visual.role == "held" and -6.2 or nil,
         offsetZByFacing = visual.role == "held" and heldBallOffsetZ or nil,
         offsetXByFacing = visual.role == "held" and heldBallOffsetX or nil,
+        rightHandAnchor = visual.role == "held" and captureRightHand or nil,
         shakeOffsetXByFrame = visual.role == "shake" and shakeOffsetXByFrame or nil,
         asset = {mesh = mesh, meshSource = "ecosystem_lua",
         texture = "assets/grayscale_palette.png", paletteMode = "gen1"}}
@@ -103,12 +142,8 @@ end
 function Registry.lookupPlayerAppearance(spriteId, mirror, facing, isPlayer)
     local mesh = isPlayer == true and playerMeshes[spriteId]
     if not mesh then return nil end
-    -- The raised hand is on local -X. With the existing +/-90 degree yaw,
-    -- invert only AIM's side-facing mesh selection so the hand faces +Z
-    -- (the normal camera side), matching the native held Ball's +Z anchor.
-    if spriteId == "ECO_CAPTURE_RED_AIM" and (facing == "left" or facing == "right") then
-        mirror = not mirror
-    end
+    -- Both authored poses face +Z with the active hand on anatomical right (-X).
+    -- Rotate the reference pose; native sprite mirroring must not swap hands.
     return {
         asset = {
             mesh = mesh,
@@ -116,8 +151,11 @@ function Registry.lookupPlayerAppearance(spriteId, mirror, facing, isPlayer)
             texture = "assets/grayscale_palette.png",
             paletteMode = "gen1"
         },
-        mirror = mirror,
-        facing = facing,
+        mirror = false,
+        summonPose = spriteId == "ECO_SUMMON_BALL_RAISE",
+        capturePose = spriteId ~= "ECO_SUMMON_BALL_RAISE" and
+            (mesh == playerMeshes.ECO_CAPTURE_RED_AIM and "aim" or "throw") or nil,
+        facing = captureFacings[spriteId] or facing,
         -- Preserve the authored capture poses without procedural breathing.
         idle_animation = false
     }
@@ -167,7 +205,7 @@ function Registry.lookup(visual, phase, mirror, facing, spriteDef, groundShadow)
         },
         mirror = mirror,
         facing = facing,
-        idle_animation = pose ~= "flyA" and pose ~= "flyB",
+        idle_animation = visual.species ~= "TENTACOOL" and pose ~= "flyA" and pose ~= "flyB",
         cast_shadow = castShadow,
         flight_heading = flightHeading,
         offsetY = offsetY

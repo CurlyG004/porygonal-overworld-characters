@@ -101,7 +101,7 @@ local function loadLocal(path,...)
 end
 local Runtime=loadLocal("character_runtime.lua")
 local Registry=loadLocal("ecosystem_registry.lua")
-local ballPath="assets/ball_poke_idle.lua"
+local ballPath="assets/ball_poke.lua"
 local Ball=dofile("../porygonal-ecosystem/ecosystem/ball_identity.lua")
 local palettes=dofile("../porygonal-ecosystem/palettes/ball_palettes.lua")
 local CaptureRuntime=dofile("../porygonal-ecosystem/ecosystem/capture_runtime.lua")
@@ -264,10 +264,10 @@ p.sprite.anchorX=6; p.sprite.anchorY=10; draws=render()
 check(draws[1].model[4]==30 and draws[1].model[8]==29,"native frame anchor")
 
 for _,spec in ipairs({
-    {"POKE_BALL","assets/ball_poke_idle.lua"},
-    {"GREAT_BALL","assets/ball_great_idle.lua"},
-    {"ULTRA_BALL","assets/ball_ultra_idle.lua"},
-    {"MASTER_BALL","assets/ball_master_idle.lua"},
+    {"POKE_BALL","assets/ball_poke.lua"},
+    {"GREAT_BALL","assets/ball_great.lua"},
+    {"ULTRA_BALL","assets/ball_ultra.lua"},
+    {"MASTER_BALL","assets/ball_master.lua"},
 }) do
     render=harness(); p=object("projectile"); launch(p,spec[1])
     p:setGroundShadow(true); p.shadowImg={nativeShadow=true}
@@ -876,4 +876,40 @@ for _,failure in ipairs({"ecosystem","export","query","foreign","stale","palette
         failure..": fallback clears prior shake caster")
     overrides[ballPath]=nil; gpuFail=false; textureFail=false; drawFail=false; shadowFail=false
 end
+-- SUMMON reuses native prop resolution with its own local hand anchor.
+harness()
+mod.events={once=function() end}
+local summonTuning=dofile('character_tuning.lua').summon_ball_anchor
+local api=runtime.createCharactersAPI({summon_ball_anchor=summonTuning})
+local raise=Registry.lookupPlayerAppearance('ECO_SUMMON_BALL_RAISE',true,'down',true)
+check(raise and raise.mirror==false and raise.summonPose and not raise.capturePose,'unreflected SUMMON pose')
+local raiseMesh=runtime.loadAsset(raise.asset)
+check(#raiseMesh.vertices==878 and #raiseMesh.indices==1920,'authored BALL_RAISE loads unchanged')
+for _,kind in ipairs(Ball.order) do
+    local identity=Ball.resolve(kind,palettes)
+    local prop=object('summon')
+    state.player.px,state.player.py=20,40
+    state.presentations.MAP_A={prop}
+    for _,facing in ipairs({'down','right','up','left'}) do
+        ecosystem.exports.summonVisualData=function(map,id,observed)
+            if observed~=prop then return nil end
+            return {mapId=map,presentationId=id,role='held',ballType=kind,colors=identity.colors,facing=facing}
+        end
+        local context={state=state,time=0,sourceMap=state.map,mapColors=defaultColors}
+        local value=api.resolveCapturePresentation(prop,context)
+        check(value.status=='resolved','SUMMON Ball native resolution '..kind..'/'..facing..': '..tostring(value.reason))
+        local point=assert(api.resolveSummonAnchor(facing))
+        local part=value.elements[1]
+        local lo,hi={math.huge,math.huge,math.huge},{-math.huge,-math.huge,-math.huge}
+        for _,v in ipairs(part.geometry.vertices) do
+            for j=1,3 do lo[j]=math.min(lo[j],v[j]);hi[j]=math.max(hi[j],v[j]) end
+        end
+        local m,o,a=part.localTransform,value.nativeOrigin,value.anchorOffset
+        check(math.abs(o.x+a.x+m[4]+(lo[1]+hi[1])/2-state.player.px-8-point.x)<1e-8
+            and math.abs(o.lift+m[8]+(lo[2]+hi[2])/2-point.y)<1e-8
+            and math.abs(o.z+a.z+m[12]+(lo[3]+hi[3])/2-state.player.py-8-point.z)<1e-8,
+            'Ball bounds center matches rotated SUMMON anchor')
+    end
+end
+check(not api.resolveSummonAnchor('invalid'),'reject unknown facing')
 print("PASS: "..checks.." total targeted checks; real ShadowMap Lua, simulated GPU")

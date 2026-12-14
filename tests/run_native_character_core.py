@@ -4,6 +4,7 @@ Run from OWC: python tests/run_native_character_core.py
 Requires Python Pillow and LuaJIT. No ROM, save, GPU, game or private data.
 """
 import pathlib
+import argparse
 import shutil
 import struct
 import subprocess
@@ -51,7 +52,11 @@ for _, group in ipairs({"redBlue", "yellow"}) do
             for _, part in ipairs(r.parts or {r}) do print(part.asset.mesh) end
         end
         local fly = assert(registry.lookupFly(frame == 0 and "idle" or "walk"))
-        for _, part in ipairs(fly.parts) do print(part.asset.mesh) end
+        assert(fly.parts[1].asset.mesh == "assets/_09_bird_fly_" .. (frame == 0 and "up" or "down") .. ".lua")
+        assert(fly.parts[2].asset.mesh == "assets/_01_red_mount_" .. (frame == 0 and "up" or "down") .. ".lua")
+        for _, part in ipairs(fly.parts) do
+            if part.asset.meshSource == nil then print(part.asset.mesh) end
+        end
     end
 end
 '''], cwd=ROOT, text=True)
@@ -95,9 +100,19 @@ end
 
 
 if __name__ == '__main__':
-    with tempfile.TemporaryDirectory(prefix='.native-core-', dir=ROOT / 'tests') as temp:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--representations', action='store_true', help='Run only independent representations and adjacent native interfaces')
+    parser.add_argument('--mount-poses', action='store_true', help='Run only FLY A/B pairing and SURF references')
+    parser.add_argument('--capture', action='store_true', help='Run only native capture representations and adjacent player interfaces')
+    parser.add_argument('--swimmers', action='store_true', help='Run only native Swimmer Lua poses, palettes and fallback references')
+    parser.add_argument('--locomotion', action='store_true', help='Run only WALK/BICYCLE/SURF spatial presentation and local gait contracts')
+    parser.add_argument('--temp-root', type=pathlib.Path, default=ROOT / 'tests')
+    args = parser.parse_args()
+    args.temp_root.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix='.native-core-', dir=args.temp_root) as temp:
         fixture = pathlib.Path(temp) / 'fixture.lua'
         fixture.write_text(fixtures(), encoding='ascii')
         subprocess.run([shutil.which('luajit') or 'luajit',
-                        'tests/native_character_core.lua', str(fixture)],
+                        'tests/native_character_core.lua', str(fixture),
+                       'locomotion' if args.locomotion else 'swimmers' if args.swimmers else 'capture' if args.capture else 'mount-poses' if args.mount_poses else 'representations' if args.representations else 'full'],
                        cwd=ROOT, check=True)

@@ -184,6 +184,34 @@ This separation allows Porygonal to support different rendering architectures wi
 
 Production 3D character meshes are distributed through the Porygonal packaged asset container.
 
+Some registered authored meshes are loose Lua resources loaded through the
+runtime's validated allowlists. Bird distinguishes terrestrial `idle` / `walk`
+from flight `flyA` / `flyB`. The existing Fly composite maps its logical
+`idle` / `walk` phases explicitly to UP / DOWN. Bird uses its new
+`_09_bird_fly_up.lua` / `_09_bird_fly_down.lua` exports; the rider uses
+`_01_red_mount_up.lua` / `_01_red_mount_down.lua` with the same phase and unchanged
+cadence. Charizard and Pidgeot also use their UP/DOWN exports. Legacy Pidgey and
+Spearow map A→UP/B→DOWN; Fearow maps B→UP/A→DOWN based on wing geometry.
+SURF retains the packaged `red_mount_idle` / `red_mount_walk` rider poses.
+Ordinary native Bird actors retain terrestrial poses because they expose no
+flight state. Pidgeot also exposes only `flyA` / `flyB` through the existing
+independent species API, with its individual palette and no shared behavioral state.
+
+ENV-T127 adds selectable FLY mounts DEFAULT (Bird), PIDGEY, SPEAROW, FEAROW,
+PIDGEOT and CHARIZARD. SURF retains DEFAULT (Seel). The native OWE options menu
+provides MOUNTS; `characters.listMounts(kind)` supplies its choices and
+`resolveMounted(context,{...,mount="CHARIZARD"})` accepts an optional visual
+selection. Species meshes reuse the visual registry; species colors come from
+the packaged overworld sprite catalogue (`palettes/overworld_species.lua`),
+followed by native global palette transforms. Charizard registers idle/flyA/flyB
+only; no Ecosystem dependency or wild Charizard is created. Per-mount rider
+offsets live in `character_tuning.lua`.
+
+Capture Ball meshes have no pose suffix: `assets/ball_poke.lua`,
+`assets/ball_great.lua`, `assets/ball_ultra.lua`, `assets/ball_master.lua`.
+These names replace the former corresponding `_idle.lua` names; projectile,
+held and shake roles retain the existing selection and transforms.
+
 Assets are loaded and cached by the runtime so decoding and decompression are not performed every frame.
 
 ## Renderer compatibility

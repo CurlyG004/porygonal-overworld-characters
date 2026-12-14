@@ -103,6 +103,9 @@ Registry.player = {
 -- files remain compatible.
 ----------------------------------------------------------------
 
+Registry.capture = Tuning.capture or {}
+Registry.summon_ball_anchor = Tuning.summon_ball_anchor
+
 Registry.idle_animation =
     Tuning.idle_animation
     or {
@@ -130,14 +133,11 @@ Registry.idle_animation =
 ----------------------------------------------------------------
 -- Fly mount
 --
--- Generic mounted-player pose convention:
---   assets/<player>_mount_walk.lua
---
 -- Fly alternates between:
---   assets/bird_idle.lua
---   assets/bird_walk.lua
---   assets/<player>_mount_idle.lua
---   assets/<player>_mount_walk.lua
+--   UP   + assets/_01_red_mount_up.lua
+--   DOWN + assets/_01_red_mount_down.lua
+-- DEFAULT uses Bird; species use their existing representation registry.
+-- SURF retains the separate <player>_mount_idle / _mount_walk convention.
 --
 -- flying_offset:
 --   positions the flying creature relative to the animation anchor.
@@ -149,6 +149,11 @@ Registry.idle_animation =
 Registry.fly_mount = {
 
     base = "bird",
+
+    poses = {
+        flyA = "assets/_09_bird_fly_up.lua",
+        flyB = "assets/_09_bird_fly_down.lua"
+    },
 
     ------------------------------------------------------------
     -- Geometry comes from Bird's own persistent mount tuning.
@@ -381,7 +386,8 @@ Registry.characters = {
     },
 
     SPRITE_SWIMMER = {
-        base = "swimmer"
+        base = "_22_swimmer",
+        meshSource = "character_lua"
     },
 
     SPRITE_SAFARI_ZONE_WORKER = {
@@ -724,10 +730,13 @@ end
 
 local function buildAsset(
     base,
-    pose
+    pose,
+    meshSource
 )
 
     return {
+
+        meshSource = meshSource,
 
         mesh =
             ASSET_ROOT
@@ -753,7 +762,60 @@ end
 -- composite definition and does not hard-code asset filenames.
 ----------------------------------------------------------------
 
-function Registry.lookupFly(pose)
+-- Loose authored Fly meshes use the same validated CPU loader as other Lua
+-- assets, with an allowlist owned by this registry.
+Registry.fly_rider = {
+    flyA = "assets/_01_red_mount_up.lua", -- shared UP phase
+    flyB = "assets/_01_red_mount_down.lua", -- shared DOWN phase
+    aim = "assets/_01_red_mount_aim.lua",
+    throw = "assets/_01_red_mount_throw.lua"
+}
+function Registry.allowsMesh(path)
+    for _,pose in ipairs({"idle","walk"}) do
+        if path==buildAsset(Registry.characters.SPRITE_SWIMMER.base,pose).mesh then return true end
+    end
+    for _, mesh in pairs(Registry.fly_mount.poses) do
+        if path == mesh then return true end
+    end
+    for _,mesh in pairs(Registry.fly_rider) do
+        if path==mesh then return true end
+    end
+    return false
+end
+
+-- Selection metadata only: species paths/palettes stay in their existing registries.
+Registry.mounts = {
+    FLY = {
+        {id="DEFAULT",label="DEFAULT",generic="bird",tuning="bird"},
+        {id="PIDGEY",label="PIDGEY",species="PIDGEY",tuning="pidgey"},
+        {id="SPEAROW",label="SPEAROW",species="SPEAROW",tuning="spearow"},
+        -- Authored wing-tip geometry: Fearow B matches the new UP references.
+        {id="FEAROW",label="FEAROW",species="FEAROW",tuning="fearow",flightPoses={UP='flyB',DOWN='flyA'}},
+        {id="PIDGEOT",label="PIDGEOT",species="PIDGEOT",tuning="pidgeot"},
+        {id="CHARIZARD",label="CHARIZARD",species="CHARIZARD",tuning="charizard"}
+    },
+    SURF = {{id="DEFAULT",label="DEFAULT",generic="seel",tuning="seel"}}
+}
+function Registry.mount(kind,id)
+    local entries=Registry.mounts[kind]
+    if not entries then return nil end
+    for _,entry in ipairs(entries) do if entry.id==id then return entry end end
+    return entries[1]
+end
+function Registry.listMounts(kind,visuals,available)
+    local out={}
+    for _,entry in ipairs(Registry.mounts[kind] or {}) do
+        local a=entry.species and visuals and visuals.lookupRepresentation(entry.species,'flyA')
+        local b=entry.species and visuals and visuals.lookupRepresentation(entry.species,'flyB')
+        if not entry.species or (a and b and (not available or (available(a.asset) and available(b.asset)))) then
+            out[#out+1]={id=entry.id,label=entry.label,kind=kind,species=entry.species,
+                representation=entry.species or entry.generic,poses=kind=='FLY' and {'flyA','flyB'} or {'idle','walk'},
+                paletteSource=entry.species and 'overworld_species' or 'historical',tuning=entry.tuning}
+        end
+    end
+    return out
+end
+function Registry.lookupFly(pose,selection,visuals,riderPose)
 
     pose =
         pose
@@ -776,17 +838,34 @@ function Registry.lookupFly(pose)
         return nil
     end
 
+    -- Preserve logical timing, with explicit shared artistic UP/DOWN phases.
+    local phase=({idle='UP',walk='DOWN'})[pose]
+    local flightPose=phase=='UP' and 'flyA' or phase=='DOWN' and 'flyB' or nil
+    local flightMesh = flightPose and mount.poses[flightPose]
+    if not flightMesh then return nil end
+    if riderPose ~= nil and riderPose ~= "aim" and riderPose ~= "throw" then return nil end
+    local riderMesh = Registry.fly_rider[riderPose or flightPose]
+    local entry=Registry.mount('FLY',selection)
+    local asset={mesh=flightMesh,meshSource='character_lua',texture=CHARACTER_PALETTE,paletteMode='gen1'}
+    if entry.species then
+        local mountPose=entry.flightPoses and entry.flightPoses[phase] or flightPose
+        local representation=visuals and visuals.lookupRepresentation(entry.species,mountPose)
+        if not representation then return nil end
+        asset=representation.asset
+    end
+    local tuning=Tuning.mounts[entry.tuning] or Tuning.mounts.bird
 
     return {
 
         type =
             "fly_composite",
+        mountSpecies = entry.species,
 
         flying_offset =
-            mount.flying_offset,
+            tuning.mount_offset,
 
         rider_offset =
-            mount.rider_offset,
+            tuning.rider_offset,
 
         parts = {
 
@@ -794,23 +873,15 @@ function Registry.lookupFly(pose)
                 role =
                     "mount",
 
-                asset =
-                    buildAsset(
-                        mount.base,
-                        pose
-                    )
+                asset = asset
             },
 
             {
                 role =
                     "rider",
 
-                asset =
-                    buildAsset(
-                        rider.base
-                        .. "_mount",
-                        pose
-                    )
+                asset = {mesh=riderMesh,meshSource="character_lua",
+                    texture=CHARACTER_PALETTE,paletteMode="gen1"}
             }
         }
     }
@@ -1200,7 +1271,8 @@ end
             asset =
                 buildAsset(
                     character.base,
-                    "idle"
+                    "idle",
+                    character.meshSource
                 ),
 
             facing =
@@ -1232,7 +1304,8 @@ end
             asset =
                 buildAsset(
                     character.base,
-                    "walk"
+                    "walk",
+                    character.meshSource
                 ),
 
             facing =
@@ -1255,6 +1328,17 @@ end
 
 -- Diagonal currently authors Red's on-foot player appearance only. The caller
 -- supplies the exact active native appearance ID, never an image-name guess.
+function Registry.lookupSurfCapture(pose,phase,mirror,facing)
+    if pose~="aim" and pose~="throw" then return nil end
+    local definition=Registry.lookup("SPRITE_SEEL",phase==1 and 3 or 0,mirror,facing,{isPlayer=true})
+    if not definition or not definition.parts then return nil end
+    definition.parts[2].asset={mesh=Registry.fly_rider[pose],meshSource="character_lua",
+        texture=CHARACTER_PALETTE,paletteMode="gen1"}
+    definition.parts[2].mirror=false
+    definition.idle_animation=false
+    return definition
+end
+
 function Registry.lookupDiagonalAppearance(appearanceId)
     if type(appearanceId) ~= "string" then return nil end
     local direction, pose = appearanceId:match("^PORYGONAL_DIAGONAL_([NS][EW])_(%w+)$")

@@ -1,4 +1,5 @@
 -- Run from OWC: luajit tests/ecosystem_visuals.lua
+-- Tentacool CPU meshes/palettes only: luajit tests/ecosystem_visuals.lua tentacool
 -- Headless contract tests; sibling checkouts are read only.
 package.path = "../gen1recomp-lab/?.lua;" .. package.path
 local checks = 0
@@ -100,6 +101,64 @@ for _, pose in ipairs({"idle", "walk", "lay"}) do
     check(runtime.loadAsset(def)==asset, "CPU cache reuse")
 end
 check(not reads["assets/porygonal_characters.pak"], "Lua meshes do not read V4")
+-- Tentacool uses only the two authored poses and the shared overworld catalog.
+local owPalettes=dofile('palettes/overworld_species.lua')
+for _,phase in ipairs({0,1}) do
+    local replacement=assert(Registry.lookup({species='TENTACOOL',state='ACTIVE'},phase,false,'up'))
+    check(replacement.asset.mesh=='assets/pkmn_072_tentacool_'..(phase==0 and 'idle' or 'walk')..'.lua',
+        'Tentacool exact authored pose')
+    check(replacement.idle_animation==false and replacement.facing=='up','native orientation, no procedural bob')
+    local mesh=assert(runtime.loadAsset(replacement.asset))
+    check(#mesh.vertices==355 and #mesh.indices==942,'Tentacool real mesh loaded')
+    check(runtime.loadAsset(replacement.asset)==mesh,'Tentacool mesh cache')
+    for _,variant in ipairs({'normal','shiny'}) do
+        local colors=palettes.resolve('TENTACOOL',variant)
+        local expected=owPalettes.resolve('TENTACOOL',variant)
+        local texture=runtime.textureDataFor(mesh,{},colors)
+        for i=1,4 do for j=1,3 do
+            check(colors[i][j]==expected[i][j] and texture.pixels[i][j]==colors[i][j]/255,
+                'Tentacool catalogs and baked palette agree')
+        end end
+    end
+end
+do
+    local originalQuery=exports.exports.creatureVisualData
+    local originalEvents=mod.events
+    local loaded,retirement
+    mod.events={once=function(_,name,callback) loaded=callback end}
+    local rt=Runtime.create(mod,loadLocal,'redBlue')
+    local api=rt.createCharactersAPI({characters={},idle_animation={enabled=false}})
+    loaded({loader={resourceOwner=function() return {
+        add=function(_,token) retirement=token;return true end,forget=function() end} end}})
+    local actor={id='tentacool',mapId='ROUTE_21',py=64,phase=0,
+        def={owner='porygonal_ecosystem'},sprite={def={id='SPRITE_MONSTER',walker=true,frames=6}}}
+    local offset=2
+    function actor:pose() return self.sprite,32,self.py-offset,'up',self.phase,false end
+    local context={state={map={id='ROUTE_21'},entities={actor}},time=0}
+    exports.exports.creatureVisualData=function(mapId,id,observed)
+        check(mapId==actor.mapId and id==actor.id and observed==actor,'Tentacool exact native receipt')
+        return {species='TENTACOOL',state='ACTIVE',mapId=mapId,npcId=id,
+            creatureId='tentacool-profile',populationGeneration=1,bodyGeneration=1,
+            colors=palettes.resolve('TENTACOOL')}
+    end
+    for _,phase in ipairs({0,1}) do
+        actor.phase=phase
+        local resolved=api.resolveCharacter(actor,context)
+        check(resolved.status=='resolved','Tentacool native API: '..tostring(resolved.reason))
+        check(resolved.nativeOrigin.lift==offset,'native API carries species elevation once')
+        check(#resolved.elements[1].geometry.vertices==355,'native API resolves authored mesh')
+        local again=api.resolveCharacter(actor,context)
+        check(again.elements[1].geometry.key==resolved.elements[1].geometry.key,'native API CPU cache')
+    end
+    retirement:release()
+    check(api.resolveCharacter(actor,context).reason=='core_retired','Tentacool core retirement')
+    exports.exports.creatureVisualData=originalQuery
+    mod.events=originalEvents
+end
+if arg[1]=='tentacool' then
+    print('PASS: '..checks..' CPU mesh/palette checks, including Tentacool idle/walk')
+    return
+end
 check(not Registry.lookup({species="BULBASAUR", state="ACTIVE"}, 0), "unknown species")
 check(not Registry.lookup({species="RATTATA", state="SLEEP"}, 0), "unsupported state")
 local path = replacement("idle").asset.mesh
@@ -360,8 +419,8 @@ local function renderPlayer()
 end
 local packageReads=reads["assets/porygonal_characters.pak"]
 local captureAssets={}
-for id, mesh in pairs({ECO_CAPTURE_RED_AIM="assets/red_aim.lua",
-    ECO_CAPTURE_RED_THROW="assets/red_throw.lua"}) do
+for id, mesh in pairs({ECO_CAPTURE_RED_AIM="assets/_01_red_aim.lua",
+    ECO_CAPTURE_RED_THROW="assets/_01_red_throw.lua"}) do
     check(not runtime.playerAppearanceReplacementFor(id,false,"down",false),"capture excludes NPC")
     check(not runtime.playerAppearanceReplacementFor(id.."_OTHER",false,"down",true),"exact ID only")
     local capture=runtime.playerAppearanceReplacementFor(id,false,"down",true)
@@ -804,7 +863,7 @@ do
     card("TCG GPU failure",function() gpuFail=true end,function() gpuFail=false end)
     card("TCG texture failure",function() textureFail=true end,function() textureFail=false end)
     runtime.loadAsset=realLoad
-    check(not runtime.loadAsset({meshSource="tcg_lua",mesh="assets/red_aim.lua"}),"TCG mesh allowlist")
+    check(not runtime.loadAsset({meshSource="tcg_lua",mesh="assets/_01_red_aim.lua"}),"TCG mesh allowlist")
     check(not runtime.loadAsset({meshSource="ecosystem_lua",mesh=path}),"registries stay distinct")
     render({entities={}}); check(#visible==0 and #shadows==0,"TCG disappearance")
     mod.find=previousFind

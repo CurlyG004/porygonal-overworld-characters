@@ -763,6 +763,7 @@ assert(
     -- ShadowMap objects or any other renderer-specific GPU resource.
     ----------------------------------------------------------------
 
+    local characterAssetRegistry
     local assetCache = {}
     local textureCache = {}
     local recolorCache = {}
@@ -792,6 +793,7 @@ assert(
 
     local EcosystemRegistry = loadLocalModule("ecosystem_registry.lua")
     assert(EcosystemRegistry, "Could not load Ecosystem visual registry")
+    local OverworldPalettes = loadLocalModule("palettes/overworld_species.lua")
     local TcgRegistry = loadLocalModule("tcg_registry.lua")
 
     local function denseArray(value)
@@ -883,8 +885,16 @@ assert(
         local ok, ecosystem = pcall(mod.find, "porygonal_ecosystem")
         local query = ok and ecosystem and ecosystem.exports
             and ecosystem.exports.captureBallVisualData
-        if type(query) ~= "function" then return nil end
-        local valid, visual = pcall(query, mapId, presentationId, observed)
+        local summonQuery = ok and ecosystem and ecosystem.exports and ecosystem.exports.summonVisualData
+        local valid, visual, summon
+        if type(summonQuery)=="function" then
+            valid,visual=pcall(summonQuery,mapId,presentationId,observed)
+            summon=valid and type(visual)=="table" and visual.role=="held"
+        end
+        if not summon then
+            if type(query) ~= "function" then return nil end
+            valid, visual = pcall(query, mapId, presentationId, observed)
+        end
         if not valid or type(visual) ~= "table" or visual.mapId ~= mapId
             or visual.presentationId ~= presentationId then return nil end
         -- Identity is independent of replacement readiness, including palette failure.
@@ -900,7 +910,8 @@ assert(
                 end
             end
         end
-        return EcosystemRegistry.lookupCaptureBall(visual), visual.colors, castingBall
+        return EcosystemRegistry.lookupCaptureBall(visual), visual.colors, castingBall, visual.launch,
+            summon and visual.facing or visual.visualFacing, visual.mounted, summon
     end
 
 
@@ -1227,6 +1238,8 @@ end
         local meshData
         if definition.meshSource == "ecosystem_lua" then
             meshData = loadLuaMesh(definition.mesh, EcosystemRegistry)
+        elseif definition.meshSource == "character_lua" then
+            meshData = loadLuaMesh(definition.mesh, characterAssetRegistry)
         elseif definition.meshSource == "tcg_lua" then
             meshData = loadLuaMesh(definition.mesh, TcgRegistry)
         elseif definition.meshSource == nil then
@@ -1522,8 +1535,24 @@ end
     ----------------------------------------------------------------
     local charactersAPI
     local function createCharactersAPI(Registry)
+        local function speciesColors(species)
+            return PaletteFX.effectiveColors(OverworldPalettes.resolve(species))
+        end
         if charactersAPI then return charactersAPI end
+        characterAssetRegistry = Registry
         local geometryKeys, textureKeys = {}, {}
+        local captureOrigins = setmetatable({}, {__mode = "k"})
+        local captureCenters = setmetatable({}, {__mode = "k"})
+        local function captureCenter(asset)
+            if not captureCenters[asset] then
+                local lo, hi = {math.huge,math.huge,math.huge}, {-math.huge,-math.huge,-math.huge}
+                for _, vertex in ipairs(asset.vertices) do
+                    for i=1,3 do lo[i]=math.min(lo[i],vertex[i]); hi[i]=math.max(hi[i],vertex[i]) end
+                end
+                captureCenters[asset] = {(lo[1]+hi[1])/2,(lo[2]+hi[2])/2,(lo[3]+hi[3])/2}
+            end
+            return captureCenters[asset]
+        end
         local nextGeometry, nextTexture = 0, 0
         local yaw = {down = 0, right = math.pi / 2,
                      up = math.pi, left = -math.pi / 2,
@@ -1579,24 +1608,27 @@ end
             if isPlayer and type(actor.hasAppearanceOverride) == "function" then
                 overridden, token = actor:hasAppearanceOverride()
             end
-            local diagonal
+            local diagonal, captureAppearance
             if overridden and token and token.sprite == sprite then
                 diagonal = Registry.lookupDiagonalAppearance(token.spriteId)
+                captureAppearance = EcosystemRegistry.lookupPlayerAppearance(
+                    token.spriteId, mirror, facing, true)
             end
             -- Special native bodies use the same registry as the adapters.
             -- Selected appearance overrides still retain their existing priority.
             local special = isPlayer and not overridden
                 and (actor.surfing or actor.onBike or actor.fishing)
             if isPlayer and (actor.spinning or actor.holeSink
-                or ((actor.surfing or actor.onBike or actor.fishing) and not special)
-                or (not diagonal and (overridden or (sprite ~= actor.sprite and not special)))) then
+                or ((actor.surfing or actor.onBike or actor.fishing) and not special and not captureAppearance)
+                or (not diagonal and not captureAppearance
+                    and (overridden or (sprite ~= actor.sprite and not special)))) then
                 return result("unsupported", "special_appearance")
             end
-            if actor.frameOverride ~= nil or (sprite.cellFrames and not diagonal)
+            if actor.frameOverride ~= nil or (sprite.cellFrames and not diagonal and not captureAppearance)
                 or (not isPlayer and actor.def and actor.def.owner ~= nil and not isEcosystem) then
                 return result("unsupported", "special_appearance")
             end
-            if not isEcosystem and not diagonal and not special and not Registry.characters[id] then
+            if not isEcosystem and not diagonal and not captureAppearance and not special and not Registry.characters[id] then
                 return result("missing_model", "unassigned_identity")
             end
             if sprite.def.trueColor then return result("unsupported", "true_color") end
@@ -1626,13 +1658,17 @@ end
                     return result("unsupported", "ecosystem_body")
                 end
             else
-                replacement = diagonal or Registry.lookup(id, frame, mirror, facing, {
+                replacement = diagonal or captureAppearance or Registry.lookup(id, frame, mirror, facing, {
                     isPlayer = isPlayer, fishing = isPlayer and actor.fishing,
                     spriteDef = sprite.def, spriteImage = sprite.def.image
                 })
             end
             if not replacement then return result("missing_pose", "registry_pose") end
-            local composite = special and not actor.fishing and actor.surfing
+            local mountedCapture = isPlayer and actor.surfing and captureAppearance and not captureAppearance.summonPose
+            if mountedCapture then
+                replacement=Registry.lookupSurfCapture(captureAppearance.capturePose,phase,mirror,captureAppearance.facing)
+            end
+            local composite = (mountedCapture or (special and not actor.fishing and actor.surfing))
                 and replacement.type == "composite"
             local singleSpecial = special and ((actor.fishing and replacement.type == "fishing")
                 or (not actor.fishing and actor.onBike and replacement.type == "bike"))
@@ -1764,6 +1800,11 @@ end
                 status = "resolved",
                 nativeOrigin = {x = px, z = actor.py, lift = actor.py - posedY},
                 anchorOffset = {x = 8, y = 0, z = 8},
+                -- Optional v1 contract: the spatial rotation already baked in
+                -- these local matrices. Consumers may replace ONLY that yaw.
+                -- Local mirrors/gait and artistic composition remain resolved.
+                locomotionReferenceYaw = isPlayer and not captureAppearance
+                    and not actor.fishing and (not overridden or diagonal~=nil) and angle or nil,
                 elements = elements
             }
         end
@@ -1826,7 +1867,7 @@ end
             end
             -- One shared pose every three logical frames = historical 0.05 s.
             local pose = math.floor(frames / 3) % 2 == 0 and "idle" or "walk"
-            local definition = Registry.lookupFly(pose)
+            local definition = Registry.lookupFly(pose,context.mounts and context.mounts.fly,EcosystemRegistry)
             if not definition or not definition.parts or #definition.parts ~= 2 then
                 return result("missing_pose", "registry_pose")
             end
@@ -1841,6 +1882,8 @@ end
                     elseif PaletteFX.usesSpriteObp() then
                         return PaletteFX.ogObjWorld()
                     end
+                elseif definition.mountSpecies then
+                    return speciesColors(definition.mountSpecies)
                 elseif PaletteFX.usesGbcPack() then
                     -- Historical Fly mount: colorsForMap supplied nil in ADVANCED,
                     -- so the version resolver selected this sprite's own OBP/seed.
@@ -1902,7 +1945,11 @@ end
             local angle = yaw[request.facing]
             local pose = request.pose or (math.floor(request.time / 0.05) % 2 == 0 and "idle" or "walk")
             if pose ~= "idle" and pose ~= "walk" then return result("missing_pose", "mounted_pose") end
-            local definition = Registry.lookupFly(pose)
+            if request.riderPose ~= nil and request.riderPose ~= "aim" and request.riderPose ~= "throw" then
+                return result("missing_pose", "mounted_rider_pose")
+            end
+            local selection=request.mount or (context.mounts and context.mounts.fly)
+            local definition = Registry.lookupFly(pose,selection,EcosystemRegistry,request.riderPose)
             if not definition or not definition.parts or #definition.parts ~= 2 then
                 return result("missing_pose", "registry_pose")
             end
@@ -1917,6 +1964,8 @@ end
                     elseif PaletteFX.usesSpriteObp() then
                         return PaletteFX.ogObjWorld()
                     end
+                elseif definition.mountSpecies then
+                    return speciesColors(definition.mountSpecies)
                 elseif PaletteFX.usesGbcPack() then
                     -- Historical Fly mount: colorsForMap supplied nil in ADVANCED,
                     -- so the version resolver selected this sprite's own OBP/seed.
@@ -1962,7 +2011,241 @@ end
                 anchorOffset = {x = 0, y = 0, z = 0}, elements = elements}
         end
 
-        charactersAPI = {apiVersion = 1, resolveCharacter = function(actor, context)
+        local function resolveRepresentation(request)
+            if type(request) ~= "table" or type(request.species) ~= "string"
+                or type(request.pose) ~= "string" then
+                return result("error", "invalid_input")
+            end
+            -- Reject unsupported descriptor fields rather than silently ignoring
+            -- variants, native identities or placement supplied by a consumer.
+            for key in pairs(request) do
+                if key ~= "species" and key ~= "pose" and key ~= "palette" then
+                    return result("unsupported", "representation_field")
+                end
+            end
+            local definition, status = EcosystemRegistry.lookupRepresentation(request.species, request.pose)
+            if not definition then return result(status, "registry_representation") end
+            if not validColors(request.palette) then
+                return result("resource_unavailable", "representation_palette")
+            end
+            local assetOK, asset = pcall(loadAsset, definition.asset)
+            if not assetOK or not asset then return result("resource_unavailable", "asset") end
+            local textureOK, imageData = pcall(textureDataFor, asset, nil, request.palette)
+            if not textureOK or not imageData then return result("resource_unavailable", "texture") end
+            local vertices = asset.vertices
+            if not geometryKeys[vertices] then
+                nextGeometry = nextGeometry + 1
+                geometryKeys[vertices] = "g" .. nextGeometry
+            end
+            if not textureKeys[imageData] then
+                nextTexture = nextTexture + 1
+                textureKeys[imageData] = "t" .. nextTexture
+            end
+            return {status = "resolved", nativeOrigin = {x = 0, z = 0, lift = 0},
+                anchorOffset = {x = 0, y = 0, z = 0}, elements = {{
+                    geometry = {key = geometryKeys[vertices], vertices = vertices, indices = asset.indices},
+                    texture = {key = textureKeys[imageData], imageData = imageData},
+                    -- Existing authored mesh coordinates; consumer supplies R/T.
+                    localTransform = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1}
+                }}}
+        end
+
+        -- Optional v1 capability for real native PresentationObjects. Positions
+        -- and phase belong to Ecosystem; only historical artistic transforms live here.
+        local function resolveCapturePresentation(object, context)
+            if type(object) ~= "table" or type(context) ~= "table"
+                or type(context.state) ~= "table" or not finite(context.time)
+                or (context.sourceMap ~= nil and type(context.sourceMap) ~= "table") then
+                return result("error", "invalid_input")
+            end
+            local state, source = context.state, context.sourceMap or context.state.map
+            if object.destroyed or object.visible == false then
+                return result("hidden", "native_visibility")
+            end
+            if type(source) ~= "table" or type(source.id) ~= "string"
+                or source.id ~= object.mapId or type(object.id) ~= "string" then
+                return result("unsupported", "capture_object")
+            end
+            local present = false
+            for _, current in ipairs(state.presentations and state.presentations[source.id] or {}) do
+                if current == object then present = true; break end
+            end
+            if not present then return result("hidden", "capture_removed") end
+            if not finite(object.px) or not finite(object.py) or not finite(object.visualElevation)
+                or object.visualElevation < 0 or type(object.sprite) ~= "table" then
+                return result("error", "invalid_pose")
+            end
+            local replacement, colors, casting, launch, visualFacing, mounted, summon
+            local aim = object.renderLayers ~= nil
+            if aim then
+                local mapColors
+                if not PaletteFX.usesGbcPack() then mapColors = PaletteFX.effectiveColors(context.mapColors) end
+                replacement, colors = captureAimReplacementFor(source.id, object.id, object,
+                    mapColors)
+            else
+                replacement, colors, casting, launch, visualFacing, mounted, summon = captureBallReplacementFor(source.id, object.id, object)
+            end
+            if not replacement then return result("unsupported", "capture_object") end
+            if not validColors(colors) then return result("resource_unavailable", "capture_palette") end
+            local assetOK, asset = pcall(loadAsset, replacement.asset)
+            if not assetOK or not asset then return result("resource_unavailable", "asset") end
+            local textureOK, imageData = pcall(textureDataFor, asset, object.sprite, colors)
+            if not textureOK or not imageData then return result("resource_unavailable", "texture") end
+            local mountedHand
+            if mounted=="FLY" or mounted=="SURF" then
+                local hand=Registry.capture and Registry.capture.mounted_ball_anchor
+                local definition=mounted=="FLY" and Registry.lookupFly("idle",context.mounts and context.mounts.fly,EcosystemRegistry)
+                    or Registry.lookupSurfCapture("aim",0,false,"down")
+                if not hand or not definition then return result("resource_unavailable","mounted_anchor") end
+                local f,r=definition.flying_offset or definition.floating_offset or {},definition.rider_offset or {}
+                mountedHand={x=hand.x+(f.x or 0)+(r.x or 0),y=hand.y+(f.y or 0)+(r.y or 0),
+                    z=hand.z+(f.z or 0)+(r.z or 0)}
+            end
+            local matrix = {1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1}
+            local projectileTransform
+            local anchorX, anchorZ = 8, 8
+            if aim then
+                matrix[8] = replacement.offsetY or 0
+            elseif replacement.shakeOffsetXByFrame then
+                local dx = replacement.shakeOffsetXByFrame[object.frameIndex]
+                if dx == nil then return result("missing_pose", "capture_frame") end
+                local angle = -dx / 3.097192
+                local c, s, minY = math.cos(angle), math.sin(angle), math.huge
+                for _, vertex in ipairs(asset.vertices) do minY = math.min(minY, s*vertex[1]+c*vertex[2]) end
+                if not finite(minY) then return result("resource_unavailable", "asset") end
+                matrix = {c,-s,0,dx, s,c,0,-minY, 0,0,1,0, 0,0,0,1}
+                captureOrigins[object] = nil
+            else
+                if type(object.sprite.getFrameGeometry) ~= "function" then return result("error", "invalid_pose") end
+                local frame = object.sprite:getFrameGeometry(object.frameIndex or 0)
+                if type(frame) ~= "table" or not finite(frame.width) or not finite(frame.height)
+                    or not finite(frame.anchorX) or not finite(frame.anchorY) then
+                    return result("error", "invalid_pose")
+                end
+                matrix[4] = frame.width/2-frame.anchorX
+                matrix[8] = frame.anchorY-frame.height/2
+                anchorZ = 12
+                if not casting then
+                    local player = state.player
+                    local angle = yaw[visualFacing] or (player and yaw[player.facing])
+                    if not angle or not finite(player.px) or not finite(player.py) then
+                        return result("error", "invalid_pose")
+                    end
+                    local hand = summon and Registry.summon_ball_anchor or mountedHand or (Registry.capture and Registry.capture.ball_anchor) or replacement.rightHandAnchor
+                    local center = captureCenter(asset)
+                    local c, s = math.cos(angle), math.sin(angle)
+                    -- Replace the independent native prop offset with the rotated
+                    -- hand anchor in this visual matrix only; never move the object.
+                    matrix[4] = player.px + 8 - object.px - anchorX + c*hand.x + s*hand.z - center[1]
+                    local height = hand.y or (object.visualElevation*16 + matrix[8] + (replacement.offsetY or 0))
+                    matrix[8] = height - object.visualElevation*16 - center[2]
+                    matrix[12] = player.py + 8 - object.py - anchorZ - s*hand.x + c*hand.z - center[3]
+                    captureOrigins[object] = nil
+                else
+                    local origin = captureOrigins[object]
+                    if not origin or origin.view ~= state.map or origin.source ~= source
+                        or origin.mapId ~= object.mapId or origin.id ~= object.id or origin.sprite ~= object.sprite then
+                        origin = {x=object.px,z=object.py,view=state.map,source=source,
+                            mapId=object.mapId,id=object.id,sprite=object.sprite}
+                        captureOrigins[object] = origin
+                    end
+                    local dx, dz = object.px-origin.x, object.py-origin.z
+                    local distance = math.sqrt(dx*dx+dz*dz)
+                    if distance > 0 then
+                        local angle = -distance/3.097192
+                        local x,z = dz/distance,-dx/distance
+                        local c,s = math.cos(angle),math.sin(angle)
+                        local t = 1-c
+                        matrix[1],matrix[2],matrix[3] = c+x*x*t,-z*s,x*z*t
+                        matrix[5],matrix[6],matrix[7] = z*s,c,-x*s
+                        matrix[9],matrix[10],matrix[11] = z*x*t,x*s,c+z*z*t
+                    end
+                    local hand = mountedHand or (Registry.capture and Registry.capture.ball_anchor)
+                    if mountedHand then
+                        projectileTransform={}
+                        for i=1,16 do projectileTransform[i]=matrix[i] end
+                    end
+                    local launchAngle = yaw[visualFacing] or (type(launch)=="table" and yaw[launch.facing])
+                    if hand and type(launch)=="table" and launchAngle
+                        and finite(launch.startElevation) and launch.startElevation>=0
+                        and finite(launch.progress) and launch.progress>=0 and launch.progress<=1 then
+                        local c,s = math.cos(launchAngle),math.sin(launchAngle)
+                        local center = captureCenter(asset)
+                        local remaining = 1-launch.progress
+                        -- Same Ball center at release as HOLD; no residual offset
+                        -- at impact. Native position/elevation and roll stay intact.
+                        matrix[4] = matrix[4] + remaining*(c*hand.x+s*hand.z-center[1]-matrix[4])
+                        matrix[8] = matrix[8] + remaining*(hand.y-launch.startElevation*16-center[2]-matrix[8])
+                        matrix[12] = matrix[12] + remaining*(8-anchorZ-s*hand.x+c*hand.z-center[3])
+                    end
+                end
+            end
+            if not geometryKeys[asset.vertices] then
+                nextGeometry=nextGeometry+1; geometryKeys[asset.vertices]="g"..nextGeometry
+            end
+            if not textureKeys[imageData] then
+                nextTexture=nextTexture+1; textureKeys[imageData]="t"..nextTexture
+            end
+            return {status="resolved",nativeOrigin={x=object.px,z=object.py,lift=object.visualElevation*16},
+                riderAttachment=mountedHand and not casting and not summon and {
+                    anchor=Registry.capture.mounted_ball_anchor,center=captureCenter(asset)} or nil,
+                projectileAttachment=projectileTransform and type(launch)=="table"
+                    and type(launch.startPosition)=="table" and finite(launch.startPosition.x) and finite(launch.startPosition.y)
+                    and finite(launch.startElevation) and launch.startElevation>=0
+                    and finite(launch.progress) and launch.progress>=0 and launch.progress<=1 and {
+                    anchor=Registry.capture.mounted_ball_anchor,center=captureCenter(asset),
+                    launch=launch,localTransform=projectileTransform} or nil,
+                anchorOffset={x=anchorX,y=0,z=anchorZ},elements={{
+                    geometry={key=geometryKeys[asset.vertices],vertices=asset.vertices,indices=asset.indices},
+                    texture={key=textureKeys[imageData],imageData=imageData},localTransform=matrix}}}
+        end
+
+        local function mountedFallback(resolver,context,request)
+            local ok,value=pcall(resolver,context,request)
+            local selection=type(request)=='table' and request.mount
+                or type(context)=='table' and type(context.mounts)=='table' and context.mounts.fly
+            if selection and selection~='DEFAULT' and (not ok or value.status=='resource_unavailable'
+                or value.status=='missing_pose' or value.status=='missing_model') then
+                local fallback={};for k,v in pairs(context) do fallback[k]=v end
+                fallback.mounts={fly='DEFAULT',surf='DEFAULT'}
+                local fallbackRequest
+                if request then fallbackRequest={};for k,v in pairs(request) do fallbackRequest[k]=v end;fallbackRequest.mount='DEFAULT' end
+                ok,value=pcall(resolver,fallback,fallbackRequest)
+            end
+            if not ok then return result('error','resolution_failed') end
+            return value
+        end
+        local mountAvailability={}
+        local function mountAssetAvailable(asset)
+            if mountAvailability[asset.mesh]==nil then
+                local ok,value
+                if type(mod.info)=='function' then ok,value=pcall(mod.info,mod,asset.mesh)
+                else ok,value=pcall(loadAsset,asset) end
+                mountAvailability[asset.mesh]=ok and not not value
+            end
+            return mountAvailability[asset.mesh]
+        end
+        charactersAPI = {apiVersion = 1, listMounts = function(kind)
+            if retired then return {} end
+            return Registry.listMounts and Registry.listMounts(kind,EcosystemRegistry,mountAssetAvailable) or {}
+        end, resolveSummonAnchor = function(facing)
+            if retired then return nil end
+            local a, angle = Registry.summon_ball_anchor, yaw[facing]
+            if not a or not angle then return nil end
+            local c,s = math.cos(angle),math.sin(angle)
+            return {x=c*a.x+s*a.z,y=a.y,z=-s*a.x+c*a.z}
+        end, resolveRepresentation = function(request)
+            if retired then return result("error", "core_retired") end
+            local ok, value = pcall(resolveRepresentation, request)
+            if not ok then return result("error", "resolution_failed") end
+            return value
+        end, resolveCapturePresentation = function(object, context)
+            if retired then return result("error", "core_retired") end
+            local ok, value = pcall(resolveCapturePresentation, object, context)
+            if type(object) == "table" and (not ok or value.status ~= "resolved") then captureOrigins[object] = nil end
+            if not ok then return result("error", "resolution_failed") end
+            return value
+        end, resolveCharacter = function(actor, context)
             if retired then return result("error", "core_retired") end
             local ok, value = pcall(resolve, actor, context)
             if type(actor) == "table" and (not ok or value.status ~= "resolved") then
@@ -1972,14 +2255,10 @@ end
             return value
         end, resolveMounted = function(context, request)
             if retired then return result("error", "core_retired") end
-            local ok, value = pcall(resolveMounted, context, request)
-            if not ok then return result("error", "resolution_failed") end
-            return value
+            return mountedFallback(resolveMounted,context,request)
         end, resolveFly = function(context)
             if retired then return result("error", "core_retired") end
-            local ok, value = pcall(resolveFly, context)
-            if not ok then return result("error", "resolution_failed") end
-            return value
+            return mountedFallback(resolveFly,context)
         end}
         mod.events:once("mods.loaded", function(event)
             local owner = event.loader:resourceOwner(mod.id)
@@ -1987,6 +2266,7 @@ end
             function token:release()
                 retire()
                 geometryKeys, textureKeys = {}, {}
+                captureOrigins = setmetatable({}, {__mode = "k"})
                 owner:forget(self)
             end
             local ok = owner:add(token)

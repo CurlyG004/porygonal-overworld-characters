@@ -68,10 +68,18 @@ return {
 
             rider_offset = {
                 x = 0,
-                y = 8,
+                y = 8, -- Historical Bird reference confirmed in repository HEAD.
                 z = -5
             }
-        }
+        },
+
+        -- Pidgeot preserves the user's previous FLY tuning exactly.
+        pidgeot = {mount_offset={x=0,y=0,z=0},rider_offset={x=0,y=3,z=-5}},
+        -- Initial references only; adjust each assise independently by hand.
+        pidgey = {mount_offset={x=0,y=0,z=0},rider_offset={x=0,y=0,z=-5}},
+        spearow = {mount_offset={x=0,y=0,z=0},rider_offset={x=0,y=0,z=-5}},
+        fearow = {mount_offset={x=0,y=0,z=0},rider_offset={x=0,y=0,z=-3}},
+        charizard = {mount_offset={x=0,y=0,z=0},rider_offset={x=0,y=0,z=-3}}
     },
 
 
@@ -80,6 +88,20 @@ return {
     --
     -- Fly trajectory belongs to the Fly action, not to Bird itself.
     ------------------------------------------------------------
+
+    -- Capture Ball CENTER in Red's local mesh units (native pixels).
+    -- Reference faces +Z; right is -X; backward is -Z. Rotates with Red.
+    -- Measured center of the outer right-hand component in _01_red_aim.lua:
+    -- bounds (-5.167878,7.993753,-3.541014)..(-1.805420,11.207068,-1.026457).
+    -- OWC compensates the Ball mesh's own center separately.
+    -- BALL_RAISE: artistic offset from the outer right-hand center (13 points).
+    -- Outward -X by 3.474864 (half the Ball diameter); forward +Z by 0.5.
+    -- Local native pixels, reference +Z, anatomical right -X; Ball CENTER.
+    summon_ball_anchor = {x = -5.345421, y = 10.9071025, z = -4.146762},
+    capture = {
+        ball_anchor = {x = -6, y = 11, z = -2,},
+        mounted_ball_anchor = {x = -6, y = 11, z = -2}
+    },
 
     fly = {
 
