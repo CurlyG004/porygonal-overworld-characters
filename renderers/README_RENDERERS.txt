@@ -73,6 +73,17 @@ Battle Art Voxel Fork
         1.10.1
 
 
+SuperVoxel69
+    Adapter:
+        renderers/supervoxel69/supervoxel69_adapter.lua
+
+    Adapter Version:
+        1.0.0
+
+    Validated Mod Version:
+        exports.actors api 2
+
+
 IN-GAME INFORMATION
 -------------------
 

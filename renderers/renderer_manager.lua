@@ -76,6 +76,11 @@ local CANDIDATES = {
     {
         name = "Terrarium",
         path = "renderers/terrarium/terrarium_adapter.lua"
+    },
+
+    {
+        name = "SuperVoxel69",
+        path = "renderers/supervoxel69/supervoxel69_adapter.lua"
     }
 
 }
