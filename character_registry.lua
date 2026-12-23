@@ -770,7 +770,31 @@ Registry.fly_rider = {
     aim = "assets/_01_red_mount_aim.lua",
     throw = "assets/_01_red_mount_throw.lua"
 }
+-- Temporary Christmas decoration for Yellow's Pikachu companion.
+-- Set this entry to nil to remove the hat. Palette lookup is independent
+-- of Pikachu's own sprite, OBJ overrides and species colors.
+Registry.pikachu_christmas_hat = {
+    paletteSprite = "SPRITE_RED",
+    poses = {
+        idle = "assets/pkmn_025_pikachu_christmasshat_idle.lua",
+        walk = "assets/pkmn_025_pikachu_christmasshat_walk.lua",
+        flyA = "assets/pkmn_025_pikachu_christmasshat_fly_up.lua",
+        flyB = "assets/pkmn_025_pikachu_christmasshat_fly_down.lua"
+    }
+}
+
+local function pikachuChristmasHat(spriteId, pose, isMount)
+    local hat = Registry.pikachu_christmas_hat
+    if (not IS_YELLOW and not isMount) or spriteId ~= "SPRITE_PIKACHU" or not hat then return nil end
+    return {asset = {mesh = hat.poses[pose], meshSource = "character_lua",
+        texture = CHARACTER_PALETTE, paletteMode = "gen1"}, paletteSprite = hat.paletteSprite}
+end
+
 function Registry.allowsMesh(path)
+    local hat = Registry.pikachu_christmas_hat
+    for _, mesh in pairs(hat and hat.poses or {}) do
+        if path == mesh then return true end
+    end
     for _,pose in ipairs({"idle","walk"}) do
         if path==buildAsset(Registry.characters.SPRITE_SWIMMER.base,pose).mesh then return true end
     end
@@ -779,6 +803,14 @@ function Registry.allowsMesh(path)
     end
     for _,mesh in pairs(Registry.fly_rider) do
         if path==mesh then return true end
+    end
+    for _,entry in ipairs(Registry.mounts.FLY) do
+        for _,mesh in pairs(entry.riderPoses or {}) do
+            if path==mesh then return true end
+        end
+        for _,mesh in pairs(entry.balloonPoses or {}) do
+            if path==mesh then return true end
+        end
     end
     return false
 end
@@ -792,7 +824,13 @@ Registry.mounts = {
         -- Authored wing-tip geometry: Fearow B matches the new UP references.
         {id="FEAROW",label="FEAROW",species="FEAROW",tuning="fearow",flightPoses={UP='flyB',DOWN='flyA'}},
         {id="PIDGEOT",label="PIDGEOT",species="PIDGEOT",tuning="pidgeot"},
-        {id="CHARIZARD",label="CHARIZARD",species="CHARIZARD",tuning="charizard"}
+        {id="CHARIZARD",label="CHARIZARD",species="CHARIZARD",tuning="charizard"},
+        {id="PIKACHU",label="PIKACHU",species="PIKACHU",tuning="pikachu",riderPoses={
+            flyA="assets/_01_red_mountpikachu_up.lua",
+            flyB="assets/_01_red_mountpikachu_down.lua"},
+            balloonPalette="pikachu_balloons",balloonPoses={
+                flyA="assets/pkmn_025_pikachu_balloons_up.lua",
+                flyB="assets/pkmn_025_pikachu_balloons_down.lua"}}
     },
     SURF = {{id="DEFAULT",label="DEFAULT",generic="seel",tuning="seel"}}
 }
@@ -807,7 +845,15 @@ function Registry.listMounts(kind,visuals,available)
     for _,entry in ipairs(Registry.mounts[kind] or {}) do
         local a=entry.species and visuals and visuals.lookupRepresentation(entry.species,'flyA')
         local b=entry.species and visuals and visuals.lookupRepresentation(entry.species,'flyB')
-        if not entry.species or (a and b and (not available or (available(a.asset) and available(b.asset)))) then
+        local balloonsAvailable=true
+        if entry.balloonPoses and available then
+            for _,mesh in pairs(entry.balloonPoses) do
+                if not available({mesh=mesh,meshSource="character_lua",texture=CHARACTER_PALETTE,paletteMode="gen1"}) then
+                    balloonsAvailable=false;break
+                end
+            end
+        end
+        if balloonsAvailable and (not entry.species or (a and b and (not available or (available(a.asset) and available(b.asset))))) then
             out[#out+1]={id=entry.id,label=entry.label,kind=kind,species=entry.species,
                 representation=entry.species or entry.generic,poses=kind=='FLY' and {'flyA','flyB'} or {'idle','walk'},
                 paletteSource=entry.species and 'overworld_species' or 'historical',tuning=entry.tuning}
@@ -846,6 +892,9 @@ function Registry.lookupFly(pose,selection,visuals,riderPose)
     if riderPose ~= nil and riderPose ~= "aim" and riderPose ~= "throw" then return nil end
     local riderMesh = Registry.fly_rider[riderPose or flightPose]
     local entry=Registry.mount('FLY',selection)
+    if not riderPose and entry.riderPoses then
+        riderMesh=entry.riderPoses[flightPose] or riderMesh
+    end
     local asset={mesh=flightMesh,meshSource='character_lua',texture=CHARACTER_PALETTE,paletteMode='gen1'}
     if entry.species then
         local mountPose=entry.flightPoses and entry.flightPoses[phase] or flightPose
@@ -854,12 +903,26 @@ function Registry.lookupFly(pose,selection,visuals,riderPose)
         asset=representation.asset
     end
     local tuning=Tuning.mounts[entry.tuning] or Tuning.mounts.bird
+    local pitchScale=tuning.flight_pitch_scale
+    if type(pitchScale)~="number" or pitchScale~=pitchScale or pitchScale<0 or pitchScale>1 then pitchScale=1.0 end
 
     return {
 
         type =
             "fly_composite",
         mountSpecies = entry.species,
+        flightPitchScale = pitchScale,
+
+        -- CPU FLY appends this optional third part; historical adapters retain
+        -- their existing two-part contract and palette handling.
+        balloons = entry.balloonPoses and {
+            role="balloons",palette=Tuning.palettes[entry.balloonPalette],
+            asset={mesh=entry.balloonPoses[flightPose],meshSource="character_lua",
+                texture=CHARACTER_PALETTE,paletteMode="gen1"}
+        } or nil,
+
+        christmasHat = entry.species == "PIKACHU"
+            and pikachuChristmasHat("SPRITE_PIKACHU", flightPose, true) or nil,
 
         flying_offset =
             tuning.mount_offset,
@@ -1268,6 +1331,8 @@ end
 
         return {
 
+            christmasHat = pikachuChristmasHat(spriteId, "idle"),
+
             asset =
                 buildAsset(
                     character.base,
@@ -1300,6 +1365,8 @@ end
         or frame == 5 then
 
         return {
+
+            christmasHat = pikachuChristmasHat(spriteId, "walk"),
 
             asset =
                 buildAsset(

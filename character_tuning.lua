@@ -14,6 +14,17 @@
 
 return {
 
+    -- Artistic four-shade ramps, RGB 0..255, lightest to darkest.
+    -- Initial balloon colors for human tuning, not a native species palette.
+    palettes = {
+        pikachu_balloons = {
+            {255,240,154}, -- Highlight / Reflet: #FFF09A
+            {150,201,224}, -- Base: #96C9E0
+            {86,142,170},  -- Shadow / Ombre: #568EAA
+            {38,50,56}    -- Outline / Contour: #263238
+        }
+    },
+
     ------------------------------------------------------------
     -- Per-mount visual tuning
     ------------------------------------------------------------
@@ -79,7 +90,10 @@ return {
         pidgey = {mount_offset={x=0,y=0,z=0},rider_offset={x=0,y=0,z=-5}},
         spearow = {mount_offset={x=0,y=0,z=0},rider_offset={x=0,y=0,z=-5}},
         fearow = {mount_offset={x=0,y=0,z=0},rider_offset={x=0,y=0,z=-3}},
-        charizard = {mount_offset={x=0,y=0,z=0},rider_offset={x=0,y=0,z=-3}}
+        charizard = {mount_offset={x=0,y=0,z=0},rider_offset={x=0,y=0,z=-3}},
+        -- Pikachu/Red exports share the authored reference: no added seat offset.
+        -- Visual FLY pitch only: optional finite 0..1, absent/invalid defaults to 1.
+        pikachu = {mount_offset={x=0,y=0,z=0},rider_offset={x=0,y=0,z=0},flight_pitch_scale=0.0}
     },
 
 

@@ -47,6 +47,10 @@ local meshes = {
         flyA = "assets/pkmn_006_charizard_fly_up.lua",
         flyB = "assets/pkmn_006_charizard_fly_down.lua"
     },
+    PIKACHU = {
+        flyA = "assets/pkmn_025_pikachu_fly_up.lua",
+        flyB = "assets/pkmn_025_pikachu_fly_down.lua"
+    },
     SPEAROW = {
         idle = "assets/pkmn_021_spearow_idle.lua",
         walk = "assets/pkmn_021_spearow_walk.lua",

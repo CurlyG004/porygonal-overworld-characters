@@ -1,5 +1,28 @@
 # Characters CPU API v1 — OWC-T044
 
+## Temporary Pikachu Christmas hat
+
+Yellow's `SPRITE_PIKACHU` (including the native companion) returns a second
+CPU element through `resolveCharacter`. Seasonal association and palette selector
+live together in `Registry.pikachu_christmas_hat` in `character_registry.lua`:
+set it to `nil` to remove the decoration, then reload the mod. Its idle/walk paths
+use the untouched authored meshes. `paletteSprite = "SPRITE_RED"` resolves Red's
+existing `PaletteFX.spriteObp` colors independently of Pikachu's palette/OBJ
+overrides. Each mesh receives its own palette resolution and recolored texture;
+no global palette is edited. The hat shares the body's pose phase, mirror,
+breathing, yaw and local transform with no added offset or recentering. OWE uses
+the existing `elements` array; historical renderer adapters do not add this hat.
+Placement and red/white colors require human validation in game.
+
+Pikachu FLY also uses this association on all supported versions: `flyA` pairs
+`pkmn_025_pikachu_christmasshat_fly_up.lua`, and `flyB` pairs
+`pkmn_025_pikachu_christmasshat_fly_down.lua`. Both CPU FLY resolvers append the
+hat after mount, rider and balloons. It uses `SPRITE_RED` independently and
+shares the mount's local transform with no extra offset/recentering. OWE applies
+the mount's effective yaw/pitch to this additional element; the rider remains
+at index 2 for compensation and Ball attachments. Removing the seasonal
+association removes both companion and FLY hats after reload.
+
 ## Availability and acquisition
 
 Namespace: `mod.find("PORYGONAL_OVERWORLD_CHARACTERS").exports.characters`.
@@ -82,7 +105,7 @@ ENV-T127 extends API v1 with optional `listMounts("FLY"|"SURF")`, returning copi
 `{id,label,kind,species,representation,poses,paletteSource,tuning}` entries.
 `Registry.mounts` owns selection metadata; species meshes stay in the visual
 registry. Both flight poses must be registered and available before a species is
-offered. FLY choices are DEFAULT (Bird), PIDGEY, SPEAROW, FEAROW, PIDGEOT, CHARIZARD;
+offered. FLY choices are DEFAULT (Bird), PIDGEY, SPEAROW, FEAROW, PIDGEOT, CHARIZARD, PIKACHU;
 SURF remains DEFAULT (Seel). Optional `resolveMounted` request field `mount`
 overrides `context.mounts.fly`; native `resolveFly` uses that context preference.
 An absent/invalid selection uses DEFAULT. A selected-resource failure retries the
@@ -190,8 +213,8 @@ local result = characters.resolveMounted(context, {
 ```
 
 `riderPose` selects only the rider. It does not choose, pause or retime the mount.
-The existing required `pose` or finite `time` still controls the mount; all six
-FLY choices (DEFAULT, PIDGEY, SPEAROW, FEAROW, PIDGEOT, CHARIZARD) are supported.
+The existing required `pose` or finite `time` still controls the mount; all seven
+FLY choices (DEFAULT, PIDGEY, SPEAROW, FEAROW, PIDGEOT, CHARIZARD, PIKACHU) are supported.
 Unknown rider values return `missing_pose/mounted_rider_pose`. No gameplay,
 appearance token, Ball, target or orientation state is installed. `resolveFly`
 and SURF are unchanged; existing requests without the field keep their behavior.
@@ -224,7 +247,8 @@ selects the same new rider meshes through `resolveCharacter`. OWE owns airborne
 placement and the Water-adjusted SURF base. See Ecosystem's
 `docs/mounted_capture.md` for the presentation-only mounted throw contract.
 
-The result uses the existing complete two-element CPU schema. Both
+The result uses the existing CPU schema: mount, rider, and optional balloons
+at index 3 for Pikachu (ENV-T153). Other mounts retain two elements. Both
 `nativeOrigin` and `anchorOffset` are zero: the consumer supplies its own world
 anchor. Each local matrix is `R(yaw) * T(partOffset)`, with no additional scale.
 The selected mount and rider offsets come from `Tuning.mounts[entry.tuning]`,
@@ -234,12 +258,28 @@ OWC owns these relative artistic transforms; OWE owns trajectory, world placemen
 terrain elevation and altitude. OWE's renderer applies `T(worldPosition)` once,
 without a second terrain sample, map placement, anchor offset or rotation.
 
+ENV-T156: `resolveMounted` adds `flightPitchScale`, a finite number in 0..1.
+It comes from optional `Tuning.mounts[entry.tuning].flight_pitch_scale` in
+`character_tuning.lua`. Missing/invalid values resolve centrally to 1.0; Pikachu
+explicitly uses 0.0. Other mounts need no additional setting. The optional
+metadata changes neither matrices nor poses, palettes, clocks or gameplay in
+OWC. It does not change `resolveFly` or historical adapters. Older consumers
+may ignore it; OWE defaults absent/invalid metadata to 1.0 for older providers.
+OWE multiplies the effective request pitch (after Capture's override) once by
+this scale, then calculates rider counter-pitch from that visual pitch. Pikachu's
+body, rider and balloons therefore keep their authored yaw/offsets without
+dynamic pitch; intermediate scales proportionally affect mount and rider.
+There is no menu option, extra interpolation or controller physics change.
+
 FLY logical `idle` / `walk` retain their cadence and now explicitly mean UP/DOWN
 (ENV-T127 v1.2). Without `riderPose`, both parts use that shared artistic phase:
 
 | Mount | UP (`idle`) | DOWN (`walk`) |
 | --- | --- | --- |
-| Rider, all mounts | `assets/_01_red_mount_up.lua` | `assets/_01_red_mount_down.lua` |
+| Rider, except Pikachu | `assets/_01_red_mount_up.lua` | `assets/_01_red_mount_down.lua` |
+| Rider on PIKACHU | `assets/_01_red_mountpikachu_up.lua` | `assets/_01_red_mountpikachu_down.lua` |
+| PIKACHU | `assets/pkmn_025_pikachu_fly_up.lua` | `assets/pkmn_025_pikachu_fly_down.lua` |
+| PIKACHU balloons | `assets/pkmn_025_pikachu_balloons_up.lua` | `assets/pkmn_025_pikachu_balloons_down.lua` |
 | DEFAULT Bird | `assets/_09_bird_fly_up.lua` | `assets/_09_bird_fly_down.lua` |
 | CHARIZARD | `assets/pkmn_006_charizard_fly_up.lua` | `assets/pkmn_006_charizard_fly_down.lua` |
 | PIDGEOT | `assets/pkmn_018_pidgeot_fly_up.lua` | `assets/pkmn_018_pidgeot_fly_down.lua` |
@@ -251,11 +291,50 @@ to the new authored UP/DOWN references, not by assuming A means UP. Fearow's
 mount-only `flightPoses` metadata expresses its different authored order; its
 independent/wild pose registry is unchanged. Pidgeot's public flyA/flyB aliases
 continue to work for independent SKY resolution. No authored mesh is rewritten.
+ENV-T151 adds native species 025 (`PIKACHU`) through the same FLY list and
+overworld species palette. Optional `Registry.mounts.FLY[].riderPoses` maps
+`flyA`/`flyB` to rider resources; absent entries use the generic rider.
+Explicit Capture `aim`/`throw` takes priority and still uses
+`assets/_01_red_mount_aim.lua` / `assets/_01_red_mount_throw.lua`, whose artistic
+fit on Pikachu is provisionally accepted. Omitting that override immediately
+restores the current Pikachu UP/DOWN rider pose. `Tuning.mounts.pikachu` in
+`character_tuning.lua` starts both `mount_offset` and `rider_offset` at (0,0,0),
+preserving the authored references with no additional artistic displacement.
+OWE's spatial yaw/pitch, rider counter-pitch and final Ball attachment keep
+the rider at index 2. With the local Outline route enabled, the
+six Pikachu resources use the existing original-file fallback because no batch
+variant exists; no switch, conversion or mesh is changed. No Ecosystem
+population, SURF pose or historical adapter is modified.
 SURF alone retains the existing packaged `red_mount_idle` / `red_mount_walk`
 references. All use `assets/grayscale_palette.png`. Existing
 CPU geometry/texture caches and borrowed-resource lifetimes are reused. Failure
 of either part returns the existing failure status without partial `resolved`
 elements. Retirement returns `error/core_retired`.
+
+ENV-T153: Pikachu's body exports now exclude balloons. `balloonPoses` and
+`balloonPalette` in `Registry.mounts.FLY` declare the optional balloon pair;
+`lookupFly` exposes it as `definition.balloons`. CPU `resolveMounted` and
+`resolveFly` append it after the unchanged mount/rider pair. Both use the mount
+offset and full mount spatial transform. Only rider index 2 receives OWE's
+counter-pitch; AIM/THROW keeps balloons present and uses the existing zero-pitch
+Capture override. The held Ball still inherits the final rider matrix and the
+released projectile remains detached.
+
+The artistic ramp `Tuning.palettes.pikachu_balloons` in `character_tuning.lua`
+uses four RGB 0..255 triples in lightest-to-darkest order: highlight (255,240,154),
+base (150,201,224), shadow (86,142,170), outline (38,50,56). These are initial
+artistic settings, not extracted native colors. The ramp passes through native
+`PaletteFX.effectiveColors` and the existing shared PNG recolor/ImageData cache,
+so native display/custom modes remain applicable. There is no Environment
+palette/group/map reference. Geometry and GPU image caches retain their existing
+keys and lifetimes; matching final colors may safely share a recolored texture.
+Only Pikachu FLY gets a third visible/shadow draw. The mount list also checks
+availability of both balloon exports.
+
+Historical adapters are unchanged and still consume `definition.parts` (two
+parts); they do not display the new separate balloons. Extending their palette
+handling is outside ENV-T153 and needs separate authorization. No exporter,
+mesh format, shader, manifest, backface or Outline conversion is changed.
 
 Palette behavior matches ENV-T087 v1.1: rider follows the ordinary player's
 OBJ/custom-ramp policy; DEFAULT Bird retains its historical policy, including its
@@ -698,7 +777,7 @@ status returns `{status=...,reason=...}` with no graphical elements.
 
 | Status | Meaning / current reasons |
 | --- | --- |
-| `resolved` | Complete CPU representation: one ordinary element, or two Fly elements; no reason field. |
+| `resolved` | Complete CPU representation: one ordinary element, or two/three Fly elements; no reason field. |
 | `hidden` | Native `visible==false`, destroyed actor, playerHidden/Fly masking (`native_visibility`), or nil pose sprite (`native_pose_hidden`). Checked before artistic loading. Camera culling is excluded. |
 | `missing_model` | No registry assignment for observed identity (`unassigned_identity`). |
 | `missing_pose` | Known identity lacks a supported native sheet/phase (`native_pose`) or lookup result (`registry_pose`). |
@@ -726,7 +805,7 @@ passes. Context has the same `state`, finite `time`, `mapColors` and optional
 or artistic model ID is passed. The resolver only observes native state, never
 changes entities, movement, visibility, transitions, input locks or counters.
 
-A complete `resolved` result has two elements, mount then Red rider, with the
+A complete `resolved` result has mount then Red rider, plus optional Pikachu balloons, with the
 existing borrowed CPU geometry, opaque keys, ImageData texture and row-major
 `localTransform`. Both select idle/walk together from native elapsed frames:
 `floor(frames/3) % 2`, preserving the 0.05 s cadence at 60 Hz. Departure elapsed
@@ -761,15 +840,17 @@ Resources come through `Registry.lookupFly(pose)`. Its historical logical
 `idle` / `walk` phases select DEFAULT Bird's UP / DOWN exports through the
 validated allowlisted Lua CPU loader.
 The optional selected species is resolved through its existing visual registry.
-The FLY rider uses `_01_red_mount_up` / `_01_red_mount_down` in the same phase.
+The FLY rider uses `_01_red_mount_up` / `_01_red_mount_down` in the same phase,
+except Pikachu's `riderPoses` override described above (ENV-T151).
 The old packaged rider poses remain unchanged for SURF. Both use
 `assets/grayscale_palette.png`. This mapping also
 applies to `resolveMounted` and existing historical adapters using `lookupFly`;
 their cadence, transforms and public pose arguments remain unchanged.
 The focused command `python tests/run_native_character_core.py --mount-poses
---temp-root ../.porygonal-temp/ENV-T127` checks UP/UP and DOWN/DOWN for all six FLY
+--temp-root ../.porygonal-temp/ENV-T151` checks UP/UP and DOWN/DOWN for all seven FLY
 mounts under Red/Blue/Yellow, the real rider geometry, SURF references and teardown.
-It also checks independent species aliases, rider palette independence, the native
+It also checks Pikachu-specific riders, Capture priority/restoration and active
+Outline original-file fallback, independent species aliases, rider palette independence, the native
 Charizard identity and actual recolored RGBA under global modes. Palette diagnosis:
 CHARIZARD is correctly Dex 006 / internal 180, but battle `monPal` selects REDMON.
 Neither that ramp nor the named native CHARIZARD ramp matches the overworld
@@ -822,7 +903,7 @@ Statuses actually returned by Fly:
 
 | Status | Reasons |
 | --- | --- |
-| `resolved` | Complete two-element assembly only; no reason. |
+| `resolved` | Complete mount/rider assembly, plus optional Pikachu balloons; no reason. |
 | `hidden` | `native_visibility`: no active phase, flyFade, playerHidden, unknown or exhausted phase. No elements. |
 | `missing_pose` | `registry_pose`: missing/incomplete composite definition. |
 | `resource_unavailable` | `native_palette`, `asset`, `texture`: invalid palette or unavailable part resource. No partial resolved assembly. |

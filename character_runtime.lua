@@ -1766,11 +1766,26 @@ end
             local elements = {}
             local parts = composite and replacement.parts
                 or {{asset = replacement.asset, mirror = mirror}}
+            if replacement.christmasHat then
+                parts[#parts + 1] = {asset = replacement.christmasHat.asset,
+                    mirror = mirror, paletteSprite = replacement.christmasHat.paletteSprite}
+            end
             local floating, rider = replacement.floating_offset or {}, replacement.rider_offset or {}
             for _, part in ipairs(parts) do
                 local assetOK, asset = pcall(loadAsset, part.asset)
                 if not assetOK or not asset then return result("resource_unavailable", "asset") end
-                local textureOK, imageData = pcall(textureDataFor, asset, sprite, colors)
+                local partColors = colors
+                if part.paletteSprite then
+                    local ok, resolved = pcall(function()
+                        local def = require("data.generated.sprites")[part.paletteSprite]
+                        return PaletteFX.spriteObp(def, part.paletteSprite)
+                    end)
+                    if not ok or not validColors(resolved) then
+                        return result("resource_unavailable", "native_palette")
+                    end
+                    partColors = resolved
+                end
+                local textureOK, imageData = pcall(textureDataFor, asset, sprite, partColors)
                 if not textureOK or not imageData then return result("resource_unavailable", "texture") end
                 local vertices = part.mirror and asset.mirroredVertices or asset.vertices
                 local indices = part.mirror and asset.mirroredIndices or asset.indices
@@ -1872,8 +1887,14 @@ end
                 return result("missing_pose", "registry_pose")
             end
             local sprite = player.sprite
-            local function colorsForPart(role)
-                if role == "rider" then
+            local function colorsForPart(part)
+                local role=part.role
+                if part.paletteSprite then
+                    local def = require("data.generated.sprites")[part.paletteSprite]
+                    return PaletteFX.spriteObp(def, part.paletteSprite)
+                elseif role == "balloons" then
+                    return PaletteFX.effectiveColors(part.palette)
+                elseif role == "rider" then
                     -- Match the ordinary player's native OBJ/custom-ramp policy.
                     if PaletteFX.customRamp then
                         return PaletteFX.effectiveColors(context.mapColors)
@@ -1894,8 +1915,11 @@ end
             local floating, rider = definition.flying_offset or {}, definition.rider_offset or {}
             local c, s = math.cos(angle), math.sin(angle)
             local elements = {}
-            for _, part in ipairs(definition.parts) do
-                local paletteOK, colors = pcall(colorsForPart, part.role)
+            local parts={definition.parts[1],definition.parts[2]}
+            if definition.balloons then parts[#parts+1]=definition.balloons end
+            if definition.christmasHat then parts[#parts+1]=definition.christmasHat end
+            for _, part in ipairs(parts) do
+                local paletteOK, colors = pcall(colorsForPart, part)
                 if not paletteOK or not validColors(colors) then
                     return result("resource_unavailable", "native_palette")
                 end
@@ -1954,8 +1978,14 @@ end
                 return result("missing_pose", "registry_pose")
             end
             local sprite = player.sprite
-            local function colorsForPart(role)
-                if role == "rider" then
+            local function colorsForPart(part)
+                local role=part.role
+                if part.paletteSprite then
+                    local def = require("data.generated.sprites")[part.paletteSprite]
+                    return PaletteFX.spriteObp(def, part.paletteSprite)
+                elseif role == "balloons" then
+                    return PaletteFX.effectiveColors(part.palette)
+                elseif role == "rider" then
                     -- Match the ordinary player's native OBJ/custom-ramp policy.
                     if PaletteFX.customRamp then
                         return PaletteFX.effectiveColors(context.mapColors)
@@ -1976,8 +2006,11 @@ end
             local floating, rider = definition.flying_offset or {}, definition.rider_offset or {}
             local c, s = math.cos(angle), math.sin(angle)
             local elements = {}
-            for _, part in ipairs(definition.parts) do
-                local paletteOK, colors = pcall(colorsForPart, part.role)
+            local parts={definition.parts[1],definition.parts[2]}
+            if definition.balloons then parts[#parts+1]=definition.balloons end
+            if definition.christmasHat then parts[#parts+1]=definition.christmasHat end
+            for _, part in ipairs(parts) do
+                local paletteOK, colors = pcall(colorsForPart, part)
                 if not paletteOK or not validColors(colors) then
                     return result("resource_unavailable", "native_palette")
                 end
@@ -2008,7 +2041,8 @@ end
                 }
             end
             return {status = "resolved", nativeOrigin = {x = 0, z = 0, lift = 0},
-                anchorOffset = {x = 0, y = 0, z = 0}, elements = elements}
+                anchorOffset = {x = 0, y = 0, z = 0}, elements = elements,
+                flightPitchScale = definition.flightPitchScale}
         end
 
         local function resolveRepresentation(request)
