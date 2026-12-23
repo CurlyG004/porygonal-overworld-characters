@@ -97,7 +97,7 @@ return {
     -- BALL_RAISE: artistic offset from the outer right-hand center (13 points).
     -- Outward -X by 3.474864 (half the Ball diameter); forward +Z by 0.5.
     -- Local native pixels, reference +Z, anatomical right -X; Ball CENTER.
-    summon_ball_anchor = {x = -5.345421, y = 10.9071025, z = -4.146762},
+    summon_ball_anchor = {x = -5.345421, y = 12, z = -4},
     capture = {
         ball_anchor = {x = -6, y = 11, z = -2,},
         mounted_ball_anchor = {x = -6, y = 11, z = -2}
