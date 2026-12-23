@@ -1,5 +1,8 @@
 local CharacterRuntime = {}
 
+-- OWC-T049: temporary artistic validation. Set false and reload the mod to
+-- restore originals; remove this routing after the final asset integration.
+local USE_OUTLINE_UV_BATCH = false
 
 function CharacterRuntime.create(
     mod,
@@ -11,6 +14,14 @@ assert(
     versionGroup ~= nil,
     "character_runtime.lua expected versionGroup"
 )
+
+    local function meshAssetPath(path)
+        if USE_OUTLINE_UV_BATCH and type(mod.info) == "function" then
+            local variant = "variants/outline_uv_batch/" .. path
+            if mod:info(variant) then return variant end
+        end
+        return path
+    end
 
     ----------------------------------------------------------------
     -- Gen1Recomp modules
@@ -354,7 +365,7 @@ assert(
     end
 
 
-    local function ensurePackage()
+    local function ensurePackage(originalOnly)
 
         if packageState.loaded then
             return true
@@ -364,17 +375,18 @@ assert(
             return false
         end
 
+        local packagePath = originalOnly and PACKAGE_PATH or meshAssetPath(PACKAGE_PATH)
         local bytes,
               readErr =
             mod:read(
-                PACKAGE_PATH
+                packagePath
             )
 
         if not bytes then
 
             mod.log:error(
                 "Could not read Porygonal character package %s: %s",
-                PACKAGE_PATH,
+                packagePath,
                 tostring(readErr)
             )
 
@@ -493,6 +505,8 @@ assert(
 
         packageState.loaded =
             true
+
+        packageState.path = packagePath
 
         mod.log:info(
             "Porygonal character package V4 ready (%d assets)",
@@ -649,6 +663,20 @@ assert(
             packageState.index[
                 nameHash
             ]
+
+        -- A newer original PAK may contain an asset absent from the T048 batch.
+        -- Decode that original once through the same loader, then restore the
+        -- active batch state. No second persistent library/cache is introduced.
+        if not entry and packageState.path ~= PACKAGE_PATH then
+            local batchState = packageState
+            packageState = {loaded = false, failed = false}
+            local ok, result = pcall(function()
+                if ensurePackage(true) then return loadProtectedMesh(path) end
+            end)
+            packageState = batchState
+            if not ok then error(result) end
+            return result
+        end
 
         if not entry then
 
@@ -817,7 +845,7 @@ assert(
     local function loadLuaMesh(path, registry)
         if not registry or not registry.allowsMesh(path) then return nil end
         -- The injected local loader compiles with Gen1Recomp's sandboxed load.
-        local ok, data = pcall(loadLocalModule, path)
+        local ok, data = pcall(loadLocalModule, meshAssetPath(path))
         if not ok or type(data) ~= "table"
             or not denseArray(data.vertices) or not denseArray(data.indices)
             or #data.indices % 3 ~= 0 then return nil end
